@@ -1,0 +1,8 @@
+owner.json
+roster*.json
+*.sqlite*
+.env*
+*.jsonl
+usage.json
+*.log
+node_modules/
