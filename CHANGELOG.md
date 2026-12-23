@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.2 - 2026-12-23
+
+- Fix (found by running the suite on a remote worker): in an SSH network-logon session Windows lets you create a junction but will not follow it, so the installed current folder was unreachable. The installer now checks that current\mr.mjs is reachable and otherwise copies the version folder instead. The full suite passes on the remote worker.
+
 ## 0.12.1 - 2026-12-23
 
 Schema 5 (remote job evidence ledger).
