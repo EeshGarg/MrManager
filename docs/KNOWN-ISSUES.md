@@ -93,6 +93,13 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
   free-port probe and the listener under full-suite concurrency. The test now asserts the listener is bound before the
   daemon starts and prints the configured port, listener port and state, daemon.json and the daemon's output on
   failure, so the next occurrence identifies the cause. Not treated as fixed by a passing rerun.
+  Diagnosed (0.16.2): the diagnostics then showed the daemon HAD fallen back correctly (daemon.json port = configured
+  + 1, ready line on that port); only the fallback notice was missing from the captured output. The ready line and the
+  notice were two writes, and the test read the pipe between them. The daemon now emits both in one write and the test
+  waits briefly for the notice. A second, separate cause in "every alternate blocked": the test treated a port it could
+  not bind as blocked, but a port in the ephemeral range held briefly by another process can come free before the daemon
+  starts; the test now holds all ten ports itself. The earlier "normal start on the configured port" observation was
+  not seen again and is not explained by either cause; the bound-listener assertion stays in place for it.
 
 ## Compartment follow-ups (open, from the 0.14.0 isolation review)
 

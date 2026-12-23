@@ -49,6 +49,8 @@ test('blocked configured port: daemon falls back, publishes the live port, clien
     assert.equal(blocker.s.listening, true, 'blocker must be listening before the daemon starts')
     assert.equal(blocker.port, sb.port)
     const d = await sb.startDaemon()
+    // The notice follows the ready line; allow the pipe to deliver it (seen on the worker: checked between chunks).
+    for (let i = 0; i < 30 && !/fallback port:/.test(d.out()); i++) await sleep(100)
     assert.match(d.out(), /fallback port: configured port \d+ could not be bound/,
       `configured=${sb.port} blocker=${blocker.port} blocker_listening=${blocker.s.listening} daemon_json=${(() => { try { return readFileSync(sb.paths.daemonFile, 'utf8') } catch { return 'missing' } })()} out=${d.out()} err=${d.err?.() ?? ''}`)
     const disc = readJson(sb.paths.discovery), dj = readJson(sb.paths.daemonFile)
