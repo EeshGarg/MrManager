@@ -179,3 +179,97 @@ test('OPS_FRAGMENT and handlers', async () => {
   assert.equal((await h.auth_watch({}, {poll: true})).state, 'open')
   assert.equal((await h.auth_watch_reset({}, {})).state.state, 'half_open')
 })
+
+// ---- restore(saved): validated, fail-safe, never weakening ----
+import {STATE_VERSION, validateSaved} from '../lib/authwatch.mjs'
+
+async function inState(target) {
+  const r = rig({cooldown_s: 100})
+  r.set({readable: true, events: [fail(9900), fail(9950), fail(9990)]})
+  if (target === 'closed') { r.set({readable: true, events: []}); await r.w.poll(); return r }
+  await r.w.poll()
+  if (target === 'half_open') { r.adv(200); await r.w.reset() }
+  return r
+}
+
+for (const target of ['closed', 'open', 'half_open']) {
+  test(`restore round-trip: ${target}`, async () => {
+    const a = await inState(target)
+    const saved = JSON.parse(JSON.stringify(a.w.serializeState()))
+    assert.equal(saved.version, STATE_VERSION)
+    const b = rig({cooldown_s: 100}); b.set({readable: true, events: []})
+    const res = b.w.restore(saved)
+    assert.equal(res.valid, true)
+    const sn = b.w.state(), orig = a.w.state()
+    assert.equal(sn.state, target)
+    assert.equal(sn.reason, orig.reason); assert.equal(sn.tripped_at, orig.tripped_at); assert.equal(sn.half_open_at, orig.half_open_at)
+    if (target === 'open') {
+      assert.equal(sn.cooldown_remaining_s, orig.cooldown_remaining_s)
+      await b.w.poll(); assert.equal(b.w.state().state, 'open', 'a clean poll never closes')
+    }
+  })
+}
+
+test('restore: half_open still needs a clean poll then owner reset; open still needs cooldown', async () => {
+  const a = await inState('half_open')
+  const b = rig({cooldown_s: 100}); b.set({readable: true, events: []})
+  b.w.restore(a.w.serializeState())
+  await assert.rejects(b.w.reset(), e => e.code === 'E_NOT_CLEAN')
+  await b.w.poll()
+  assert.equal((await b.w.reset()).state.state, 'closed')
+  const c = await inState('open')
+  const d = rig({cooldown_s: 100}); d.set({readable: true, events: []})
+  d.w.restore(c.w.serializeState())
+  await assert.rejects(d.w.reset(), e => e.code === 'E_COOLDOWN')
+})
+
+const badInputs = {
+  'null': null, 'string': 'open', 'array': [], 'corrupt state': {version: 1, state: 'banana'}, 'proto key state': {version: 1, state: 'toString'},
+  'future version': {version: 2, state: 'closed', reason: null, tripped_at: null, half_open_at: null},
+  'string version': {version: '1', state: 'closed'},
+  'unknown field': {version: 1, state: 'closed', extra: 1},
+  'open without time': {version: 1, state: 'open', reason: 'x'}, 'open NaN time': {version: 1, state: 'open', tripped_at: NaN},
+  'open string time': {version: 1, state: 'open', tripped_at: '5'}, 'open negative time': {version: 1, state: 'open', tripped_at: -1},
+  'closed with trip data': {version: 1, state: 'closed', tripped_at: 5},
+  'half_open without half_open_at': {version: 1, state: 'half_open', tripped_at: 5},
+  'half_open before trip': {version: 1, state: 'half_open', tripped_at: 50, half_open_at: 10},
+  'reason not string': {version: 1, state: 'open', tripped_at: 5, reason: {a: 1}},
+}
+for (const [name, input] of Object.entries(badInputs)) {
+  test(`restore fails safe to open (restore_invalid): ${name}`, () => {
+    assert.ok(validateSaved(input))
+    const r = rig({}); r.at(12345)
+    const res = r.w.restore(input)
+    assert.equal(res.valid, false)
+    const sn = r.w.state()
+    assert.equal(sn.state, 'open'); assert.equal(sn.reason, 'restore_invalid'); assert.equal(sn.tripped_at, 12345)
+    assert.equal(sn.cooldown_remaining_s, 3600)
+  })
+}
+
+test('restore accepts a legacy (unversioned) valid file', () => {
+  const r = rig({})
+  r.w.restore({state: 'open', reason: 'old trip', tripped_at: 9000, last_reset: null, restored_from: null, saved_at: 9001})
+  assert.equal(r.w.state().state, 'open'); assert.equal(r.w.state().tripped_at, 9000)
+})
+
+test('restore never weakens: open stays open with its original cooldown timestamp, and never auto-closes', async () => {
+  const a = await inState('open')
+  const before = a.w.state()
+  for (const weaker of [{version: 1, state: 'closed', reason: null, tripped_at: null, half_open_at: null},
+    {version: 1, state: 'half_open', reason: null, tripped_at: 1, half_open_at: 2}]) {
+    const res = a.w.restore(weaker)
+    assert.equal(res.applied, false)
+    assert.equal(a.w.state().state, 'open'); assert.equal(a.w.state().tripped_at, before.tripped_at); assert.equal(a.w.state().reason, before.reason)
+  }
+  // invalid input on an already-open breaker keeps the earlier trip time (cooldown not restarted later)
+  a.adv(500); a.w.restore('garbage')
+  assert.equal(a.w.state().tripped_at, before.tripped_at)
+  // half_open + invalid saved -> escalates to open
+  const h = await inState('half_open'); h.w.restore(null)
+  assert.equal(h.w.state().state, 'open'); assert.equal(h.w.state().reason, 'restore_invalid')
+  // restoring an open breaker onto a clean closed one tightens it; clean polls never close it
+  const c = rig({}); c.set({readable: true, events: []}); c.w.restore({version: 1, state: 'open', reason: 'r', tripped_at: 1})
+  for (let i = 0; i < 3; i++) await c.w.poll()
+  assert.equal(c.w.state().state, 'open')
+})

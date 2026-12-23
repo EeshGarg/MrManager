@@ -7,6 +7,7 @@ No schema change (stays 6).
 - Fleet plan wired into the daemon tick (advisory, deterministic, no model calls, no network). Each tick computes per-worker phases (`available`, `draining`, `offline_expected`, `unknown`), worker alerts and drain plans from the stored worker telemetry and persists them in the daemon state file. A worker inside its stop margin or in scheduled downtime gets a drain plan: leases to checkpoint and the always-on worker to redistribute to. Nothing is stopped or moved. Unknown CPU, memory or disk telemetry is `unknown`, never `available`; scheduled downtime is never an alert.
 - New project-readable op `fleet_plan`: the last tick's plan. Other projects' leases are counted, never named.
 - A sanitized channel notice (no names, hosts or paths) is published only when a worker's phase changes, not every tick.
+- AuthWatch: explicit validated `restore(saved)` on the breaker replaces the daemon's synthetic lockout-event replay. Persisted `state/authwatch.json` is now versioned (`version: 1`; unversioned legacy files still load if valid). A corrupt, malformed or unknown-version file fails safe to `open` with reason `restore_invalid`; restore never weakens an open breaker, preserves `tripped_at` and never auto-closes. Breaker semantics are otherwise unchanged.
 
 ## 0.13.0 - 2026-12-23
 
