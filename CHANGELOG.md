@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Resource requests in the legislature (`lib/legresources.mjs`, `docs/LEGISLATURE.md` section 11). Every session record now carries a read-only `resource_docket` (shown by `legislature_session`): allowance pacing (state, class, action, binding constraint) and anonymous compute-queue totals (queued/running), built deterministically from `pacing` and `compute_queue`; no project names and no tiers are stored, unknown pacing stays `unknown`. New ops `resource_docket` (any caller; the owner also sees counts by classification tier with names only for standard projects; projects see their own counts and organization totals) and `resource_request` (registered project). A pure classifier splits requests into `routine` (concurrency lower, or raise within the pacing delta, one-level priority bump, one worker: recorded as an append-only `resource_routine` record, no ballot, no vote, no effect) and `legislative` (policy, threshold, tier or reserve changes, or anything beyond pacing or priority bounds: filed only through the existing proposal path with `rep_session` and a rationale). Nothing is generated from telemetry. Strict-tier worker allocation is refused. Optional config `legislature_resources` (`max_priority_step`, `max_workers`, `best_priority`). Constitution text and rules are unchanged. Tests: `tests/leg-resources.test.mjs`.
+
 ## 0.15.0 - 2026-12-23
 
 Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration adds `compute_queue` and `compute_settings`); both back up first.
