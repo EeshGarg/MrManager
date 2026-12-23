@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Concurrency/race suites (`tests/concurrency-*.test.mjs`, real child processes on one shared DB / daemon): work-queue claims, lease capacity and the browser single-holder rule, idempotency keys, council ballots, keeper lock, heartbeat vs reaper. Two defects found and fixed: keeper takeover could crash with EPERM or let two keepers both acquire the lock (takeovers now serialised by a takeover mutex), and an idempotent call racing another process on the same DB could fail with "database is locked" or repeat its effect (the key is now re-checked under the write lock).
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
