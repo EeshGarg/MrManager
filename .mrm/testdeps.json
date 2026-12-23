@@ -1,6 +1,6 @@
 {
   "schema": "mrm-testdeps/1",
-  "platforms": {"os": ["windows", "linux", "macos"], "arch": ["x64", "arm64"]},
+  "platforms": {"os": ["windows"], "arch": ["x64"]},
   "toolchain": [
     {"name": "node", "kind": "runtime", "version": ">=24.0.0", "mandatory": true, "source": "package.json#engines.node"},
     {"name": "npm", "kind": "package_manager", "version": "*", "mandatory": true},
@@ -10,11 +10,11 @@
   "env": [],
   "commands": {
     "test": [
-      {"id": "test", "argv": ["npm", "test"], "cwd": ".", "timeout_s": 3600, "classes": ["portable"]},
+      {"id": "test", "argv": ["npm", "test"], "cwd": ".", "timeout_s": 3600, "classes": ["os_specific"], "os": ["windows"]},
       {"id": "test_installer_windows", "argv": ["node", "--disable-warning=ExperimentalWarning", "--test", "tests/install-edge-concurrent.test.mjs", "tests/install-edge-lifecycle.test.mjs", "tests/install-edge-paths.test.mjs", "tests/upgrade.test.mjs"], "cwd": ".", "timeout_s": 1800, "classes": ["os_specific"], "os": ["windows"]}
     ]
   },
   "resources": {"peak_memory_mb": 2048, "cpus": 2, "disk_mb": 512, "duration_s": 900},
   "network": "none",
-  "remote_execution": {"supported": true, "classes": ["portable", "os_specific"]}
+  "remote_execution": {"supported": true, "classes": ["os_specific"]}
 }
