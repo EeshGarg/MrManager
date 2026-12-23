@@ -23,14 +23,15 @@ test('classification table: routine vs legislative (pure)', () => {
     [{kind: 'concurrency_raise', amount: 1}, {pacing: hold}, 'legislative'],       // pacing does not allow acceleration
     [{kind: 'concurrency_raise', amount: 1}, {pacing: unknown}, 'legislative'],    // unknown is not headroom
     [{kind: 'concurrency_raise', amount: 1}, {pacing: null}, 'legislative'],
-    [{kind: 'priority_bump'}, {}, 'routine'],
+    [{kind: 'priority_bump'}, {}, 'legislative'],                                  // current priority unknown: never headroom (was routine, skipping the P0 ceiling)
+    [{kind: 'priority_bump', from_priority: 4}, {}, 'routine'],
     [{kind: 'priority_bump', levels: 2}, {}, 'legislative'],
     [{kind: 'priority_bump', levels: 1, from_priority: 1}, {}, 'legislative'],     // would reach the reserved P0
     [{kind: 'priority_bump', levels: 1, from_priority: 3}, {}, 'routine'],
     [{kind: 'worker_allocation', amount: 1}, {tier: 'standard'}, 'routine'],
     [{kind: 'worker_allocation', amount: 2}, {tier: 'standard'}, 'legislative'],
     [{kind: 'worker_allocation', amount: 1}, {tier: 'standard', bounds: {max_workers: 3}}, 'routine'],
-    [{kind: 'worker_allocation', amount: 1}, {tier: 'strict'}, 'forbidden'],
+    [{kind: 'worker_allocation', amount: 1}, {tier: 'strict'}, 'legislative'],    // same non-routine shape as an over-bound request; the handler refuses it
     [{kind: 'policy_change'}, {pacing: accel}, 'legislative'],
     [{kind: 'threshold_change'}, {pacing: accel}, 'legislative'],
     [{kind: 'tier_change'}, {pacing: accel}, 'legislative'],
@@ -136,7 +137,11 @@ test('routine requests are recorded without a ballot; legislative ones only via 
     assert.equal(rows(w.core, 'proposal').find(x => x.item === th.proposal.item).body.threshold, 'amendment_proposal')   // still only a proposal stage; constitution untouched
     // keeper and unknown sessions cannot file; a strict project's remote worker allocation is refused outright
     assert.equal(w.std.code('resource_request', {kind: 'policy_change', rep_session: 'never-registered', rationale: 'x'}), 'E_FORBIDDEN')
-    assert.equal(w.strict.code('resource_request', {kind: 'worker_allocation', amount: 1}), 'E_FORBIDDEN')
+    assert.equal(w.strict.code('resource_request', {kind: 'worker_allocation', amount: 1}), 'E_INVALID')   // same refusal as an incomplete legislative request: the tier is not revealed
+    // enforcement is internal, not just a missing-field artifact: a complete request from a strict project is still refused and files nothing
+    const before = rows(w.core, 'proposal').length + rows(w.core, 'resource_routine').length
+    assert.equal(w.strict.code('resource_request', {kind: 'worker_allocation', amount: 1, rep_session: w.strict.reg.session, rationale: 'need one remote worker'}), 'E_INVALID')
+    assert.equal(rows(w.core, 'proposal').length + rows(w.core, 'resource_routine').length, before, 'a strict worker allocation files no proposal or routine record')
     assert.equal(w.elev.call('resource_request', {kind: 'worker_allocation', amount: 1}).class, 'routine')
     // owner and enrollment tokens are not representatives
     assert.equal(codeOf(() => w.core.handle(w.sb.owner, 'resource_request', {kind: 'concurrency_lower'})), 'E_NOT_REGISTERED')
