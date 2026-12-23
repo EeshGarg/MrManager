@@ -4,7 +4,8 @@ import assert from 'node:assert/strict'
 import {mkdtempSync, writeFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {loadConfig} from '../lib/config.mjs'
+import {loadConfig, writeJsonAtomic} from '../lib/config.mjs'
+import {readFileSync, renameSync} from 'node:fs'
 
 const fixture = () => {
   const root = mkdtempSync(join(tmpdir(), 'mr-cfg-'))
@@ -35,5 +36,21 @@ test('corrupt config after a good load: the last good config (with its tiers) is
     assert.deepEqual(loadConfig(paths).classification_tiers, {strict: ['alpha'], elevated: ['beta']})
     writeFileSync(paths.configFile, JSON.stringify({classification_tiers: {strict: ['gamma']}}))
     assert.deepEqual(loadConfig(paths).classification_tiers.strict, ['gamma'], 'a valid edit is picked up again')
+  } finally { rmSync(root, {recursive: true, force: true}) }
+})
+
+test('writeJsonAtomic retries a rename that Windows refuses while another process has the file open', () => {
+  const {root, paths} = fixture()
+  try {
+    let fails = 3, sleeps = 0
+    const rename = (a, b) => { if (fails-- > 0) throw Object.assign(new Error('busy'), {code: 'EPERM'}); renameSync(a, b) }
+    writeJsonAtomic(paths.configFile, {ok: 1}, {rename, sleep: () => sleeps++})
+    assert.deepEqual(JSON.parse(readFileSync(paths.configFile, 'utf8')), {ok: 1})
+    assert.equal(sleeps, 3)
+    // a persistent failure still raises after the bounded attempts; other errors are not retried
+    assert.throws(() => writeJsonAtomic(paths.configFile, {}, {rename: () => { throw Object.assign(new Error('x'), {code: 'EPERM'}) }, sleep: () => {}, attempts: 4}), e => e.code === 'EPERM')
+    let n = 0
+    assert.throws(() => writeJsonAtomic(paths.configFile, {}, {rename: () => { n++; throw Object.assign(new Error('x'), {code: 'ENOSPC'}) }, sleep: () => {}}), e => e.code === 'ENOSPC')
+    assert.equal(n, 1)
   } finally { rmSync(root, {recursive: true, force: true}) }
 })
