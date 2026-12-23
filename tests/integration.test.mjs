@@ -121,6 +121,13 @@ wrap('new read-only ops answer for any registered caller and never fabricate', {
   const u = p.call('utilization', {pool: 'claude'}).pools.claude
   assert.equal(u.correction, 'hold'); assert.equal(u.paid_overage, false); assert.equal(u.reset_redemption, false)
   assert.ok(p.call('utilization').promo.deadline_epoch > 0, 'promo deadline_epoch derived from config')
+  const ca = p.call('concurrency_advice', {pool: 'claude'}).pools.claude
+  assert.equal(ca.advisory, true); assert.equal(ca.direction, 'hold'); assert.equal(ca.limited_by, 'unknown_telemetry', 'no telemetry holds')
+  const om = p.call('ops_metrics', {})
+  assert.equal(om.agent_idle_s.value === null || typeof om.agent_idle_s.value === 'number', true)
+  assert.equal(om.compute_utilization.state, 'unknown'); assert.equal(om.compute_utilization.value, null)
+  assert.equal(om.projects.other_projects, 0)
+  assert.match(p.call('briefing').markdown, /## Utilization/)
   const rc = p.call('reconcile')
   assert.equal(rc.health.council.proposals.state === 'unavailable' || typeof rc.health.council.proposals.value === 'number', true)
   assert.deepEqual(p.call('keepers'), {keepers: []})
