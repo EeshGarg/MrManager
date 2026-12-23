@@ -99,3 +99,8 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
 - Registration path oracle: an enrollment-token caller can learn whether a repository path is already registered from the register response. The machine-wide enrollment token is the root cause; to be replaced with project-scoped enrollment.
 - Global counts and sequence ids (for example totals and audit/work-queue sequence numbers) are shared across projects and can reveal that other projects exist or how active they are. Not yet scoped per project.
 - On-disk ACLs: state files (including the pseudonym secret and keeper state) rely on the default per-user profile permissions; no additional ACL hardening is applied. The daemon API is the only enforced boundary between projects.
+- Keeper lock and Windows pid reuse (2026-12-23): when a dead keeper's pid is reused by another process, a new keeper
+  sees a live pid and waits until the heartbeat is `LOCK_STALE_MS` (5 min) old before taking over. That delay is the
+  designed safe path (it never allows two holders). `tests/concurrency-keeper.test.mjs` failed twice on a loaded worker
+  because it assumed an immediate dead-pid takeover; it now detects reuse, asserts the designed `running` answer for that
+  round, and still requires four genuine dead-pid takeovers.
