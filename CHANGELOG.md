@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0 - 2026-12-22
+
+Rapid Fire staffing, hardware telemetry and coordination-channel tooling. Still advisory.
+- `staffing` (API, CLI and MCP): per-role admission advice for development, testing, sharpening, mrsk_historian and git_historian.
+  - Ceilings at 1x, 3x and 4x are 34, 102 and 136 per group. The owner's authorized level sits in `config.rapid_fire.authorized_level`.
+  - Advice is bounded by provider telemetry (5-hour and weekly windows independently), reserves, burn-rate forecast, expiring capacity and hardware limits.
+  - Stale telemetry holds staffing; unknown telemetry degrades it. A throughput regression steps staffing back, and growth comes in increments. A checkpoint warning precedes exhaustion.
+  - Outside the policy window (ends 2026-12-25 02:59 ET) staffing falls back to 1x. The holiday multiplier is informational only and never applied.
+- `hardware`: measured CPU load, memory and power state, cached for 30 s, with bounded backoff on the power probe. A summary appears in `status`.
+- `lib/channel.mjs`: atomic, never-overwriting publishing with unique IDs and UTC names; a sanitizer that blocks tokens, keys, emails, user-profile paths and private keys; and a deterministic reader. The reader's cursor is a seen-set, so same-second messages are never skipped.
+- 51 automated tests: core integration plus the staffing, hardware and channel suites.
+
 ## 0.7.1 - 2026-12-22
 
 Security and reliability fixes from an independent review.
