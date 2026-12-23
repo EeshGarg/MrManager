@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Daemon port fallback. If the configured port (default 48740, 127.0.0.1) cannot be bound (`EACCES`, e.g. a Windows excluded port range, or `EADDRINUSE` held by another program), the daemon tries configured+1..+9, then an OS-assigned port. The live port is written atomically to discovery.json (`api.endpoint`, `daemon.port`, `daemon.fallback`, `daemon.configured_port`) and daemon.json. `status` reports `port`, `configured_port`, `fallback_port`.
+- Single instance is preserved: before using any alternate the daemon probes the configured port, the alternates, and the ports in discovery/daemon.json; if a MrManager daemon answers it exits with code 3. It never takes a port held by a live MrManager daemon.
+- `mr verify`/`mr doctor` add a "daemon port" check and a `notes` entry when running on a fallback port. `mr repair` no longer overwrites discovery while a current daemon is running.
+- `port_fallback: false` in config.json disables the fallback. All clients already resolve the port through discovery first.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
