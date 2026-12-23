@@ -116,7 +116,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   }
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.12.0', JSON.stringify(ins))
+    assert.equal(ins.installed, '0.12.1', JSON.stringify(ins))
     const disc = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8'))
     assert.equal(disc.daemon.running, true)
     assert.ok(!/[a-f0-9]{64}/.test(JSON.stringify(disc)), 'discovery has no secrets')

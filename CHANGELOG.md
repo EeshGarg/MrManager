@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.1 - 2026-12-23
+
+Schema 5 (remote job evidence ledger).
+
+- Schedule-aware MrLAN dispatch: per-worker availability windows in America/Detroit time, aware of daylight saving. Defaults: bessie always, precision 08:00-22:00. No new work is started within 5 minutes of a window closing, or when a job's expected duration (the median from the ledger) would cross it. A worker in its scheduled downtime is never probed or woken, and it shows as offline_expected, not as an alert.
+- A worker status of disk 0 with CPU null is a known probe defect. Disk is treated as unknown, never as available or full, and disk-dependent leases are refused. Memory admission keeps the 2 GiB reserve.
+- Evidence ledger (compute_jobs): worker, job kind, transfer and execution time, exit status, test counts, and time saved against a local baseline. drainPlan proposes let-finish, redistribute or run-local before a window closes. It is planning only.
+- `mr fleet-monitor [--interval 60] [--once] [--plain]`: a live console dashboard the owner runs in their own window. It shows workers, RAM, CPU and disk (unknown when not measured), leases, browser hold, auth watch and usage pace. It makes one status probe per refresh (at least 30 s apart) and redacts addresses, hostnames and paths.
+
 ## 0.12.0 - 2026-12-23
 
 Schema 4 (browser hold; migration backs up first).

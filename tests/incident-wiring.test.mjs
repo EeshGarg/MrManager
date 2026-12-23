@@ -18,7 +18,7 @@ test('schema v4 applied: browser hold defaults ON and status summarizes hold and
   const sb = await sandbox({tag: 'mr-inc-'})
   try {
     const core = sb.core({authProbe: probeFor({events: []})})
-    assert.equal(schemaVersion(core.db), 4)
+    assert.ok(schemaVersion(core.db) >= 4)
     const st = sb.ownerCall(core, 'status')
     assert.equal(st.browser_hold.on, true)
     assert.equal(st.auth_watch.state, 'closed')

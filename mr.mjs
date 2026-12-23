@@ -43,6 +43,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
+  mr fleet-monitor [--interval 60] [--once] [--plain]     (read-only live fleet dashboard for your own console; one status probe per refresh)
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
@@ -94,6 +95,14 @@ async function main() {
     if (sub === 'stop') return print(await stopDaemon(paths))
     if (sub === 'restart') { await stopDaemon(paths); return print(await startDaemon(paths)) }
     return print({running: !!(await ping(paths)), version: (await ping(paths))?.version ?? null})
+  }
+  if (cmd === 'fleet-monitor') {
+    const F = await import('./lib/fleetmonitor.mjs')
+    const ac = new AbortController()
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { ac.abort(); setTimeout(() => process.exit(0), 100).unref() })
+    const callOp = name => call(paths, name, {}, {token: tokenFor(paths, name, project())})
+    await F.monitor({paths, callOp, signal: ac.signal, flags: {interval: flags.interval, once: !!flags.once, plain: !!flags.plain}})
+    return
   }
   if (cmd === 'blockers') return print(await op('work_blockers'))
   if (cmd === 'keeper') return keeperCommand(rest[0] ?? 'status')

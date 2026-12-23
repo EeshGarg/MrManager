@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {validate} from '../lib/schema.mjs'
 import * as M from '../lib/mrlan.mjs'
+import {zonedToDate} from '../lib/briefing.mjs'
 
 const GiB = 1024
 const statfs = () => ({bavail: 1e9, bsize: 4096})
@@ -400,4 +401,188 @@ test('capacity is conservative: leased resources are subtracted from probed avai
   const c = M.normalizeConfig(mkcfg({}, {max_jobs: 5})), w = {name: 'big', reachable: true, last_seen: T, cpu_visible: 48, mem_available: 40000, cpu_load: 0, disk_free: 60000}
   const free = M.capacity(w, c, {n: 0, cpus: 0, mem: 0}, T), held = M.capacity(w, c, {n: 1, cpus: 4, mem: 4096}, T)
   assert.equal(held.cpus, free.cpus - 4); assert.equal(held.mem_mb, free.mem_mb - 4096)
+})
+
+// ---- owner schedule: Precision 08:00-22:00 America/Detroit, Bessie 24/7 ----
+const at = s => zonedToDate(s, 'America/Detroit').getTime() / 1000
+const fcfg = (workers = {bessie: {allowed_classification: 'L1', cpu_logical: 8}, precision: {allowed_classification: 'L1', cpu_logical: 48}}, extra = {}) => mkcfg({workers, ...extra})
+const fstat = {bessie: () => status({LogicalProcessors: 8, AvailableMiB: 12000}), precision: () => status()}
+async function fleet(time, cfg = fcfg(), outs = {bessie: fstat.bessie(), precision: fstat.precision()}, db = mkdb()) {
+  T = at(time)
+  const calls = []
+  const p = M.createProbe({db, cfg, now: clock, runner: async ([, n]) => { calls.push(n); const o = outs[n]; if (o instanceof Error) throw o; return o }})
+  await p.refresh(); return {db, cfg, p, calls}
+}
+
+test('availability: precision 08:00-22:00, bessie and unlisted workers always', () => {
+  const av = (w, t) => M.availability(w, at(t))
+  assert.deepEqual([av('precision', '2026-12-23T07:59'), av('precision', '2026-12-23T08:00')].map(a => [a.available, a.reason]), [[false, 'scheduled_downtime'], [true, 'scheduled_window']])
+  const a = av('precision', '2026-12-23T21:30')
+  assert.equal(a.window_end, at('2026-12-23T22:00')); assert.equal(a.minutes_left, 30)
+  assert.equal(av('precision', '2026-12-23T22:00').available, false)
+  assert.equal(av('precision', '2026-12-23T22:00').next_window_start, at('2026-12-24T08:00'))
+  for (const t of ['2026-12-23T03:00', '2026-12-23T23:59']) { assert.equal(av('bessie', t).reason, 'always'); assert.equal(av('g16', t).available, true) }
+  assert.equal(av('bessie', '2026-12-23T03:00').window_end, null)
+})
+
+test('schedule is configurable; invalid entries fall back to the owner defaults', () => {
+  const cfg = mkcfg({schedule: {nightly: {windows: [{start: '22:00', end: '06:00'}], tz: 'America/Detroit'}, bessie: {windows: [{start: '09:00', end: '17:00'}]}, precision: {windows: [{start: 'x', end: 'y'}]}}})
+  assert.equal(M.availability('nightly', at('2026-12-23T23:00'), cfg).available, true)       // overnight window
+  assert.equal(M.availability('nightly', at('2026-12-24T05:59'), cfg).window_end, at('2026-12-24T06:00'))
+  assert.equal(M.availability('nightly', at('2026-12-23T12:00'), cfg).available, false)
+  assert.equal(M.availability('bessie', at('2026-12-23T18:00'), cfg).available, false)      // owner override of the default
+  assert.equal(M.availability('precision', at('2026-12-23T12:00'), cfg).available, true)    // invalid entry ignored -> default
+  assert.equal(M.availability('precision', at('2026-12-23T23:00'), cfg).available, false)
+  assert.equal(M.availability('bessie', at('2026-12-23T18:00'), mkcfg({schedule: {bessie: {always: true}}})).available, true)
+})
+
+test('availability follows DST: spring-forward and fall-back days', () => {
+  const sp = t => M.availability('precision', at(t))   // 2026-03-08 spring forward, 2026-11-01 fall back
+  assert.equal(sp('2026-03-08T07:59').available, false)
+  assert.equal(sp('2026-03-08T08:00').available, true)
+  assert.equal(sp('2026-03-08T21:00').minutes_left, 60)
+  assert.equal(sp('2026-03-08T08:00').window_end, Date.UTC(2026, 2, 9, 2, 0) / 1000)       // 22:00 EDT = 02:00Z
+  assert.equal(sp('2026-03-08T08:00').minutes_left, 14 * 60)                                  // EDT already in force by 08:00
+  assert.equal(sp('2026-11-01T08:00').window_end, Date.UTC(2026, 10, 2, 3, 0) / 1000)       // 22:00 EST = 03:00Z
+  assert.equal(sp('2026-11-01T08:00').minutes_left, 14 * 60)
+  assert.equal(sp('2026-11-01T22:00').available, false)
+  assert.equal(sp('2026-11-02T08:00').available, true)
+  // a window spanning the transition keeps its real length: 22:00 EST Sat -> 06:00 EDT Sun is 7 h, 22:00 EDT -> 06:00 EST is 9 h
+  const night = mkcfg({schedule: {nightly: {windows: [{start: '22:00', end: '06:00'}]}}})
+  assert.equal(M.availability('nightly', at('2026-03-07T22:00'), night).minutes_left, 7 * 60)
+  assert.equal(M.availability('nightly', at('2026-10-31T22:00'), night).minutes_left, 9 * 60)
+  assert.equal(M.availability('nightly', at('2026-03-08T05:59'), night).minutes_left, 1)
+  // an instant just after the fall-back hour (01:30 EST, UTC 06:30) is still downtime
+  assert.equal(M.availability('precision', Date.UTC(2026, 10, 1, 6, 30) / 1000).available, false)
+})
+
+test('dispatch refuses downtime and honours the 5-minute stop margin (21:55)', async () => {
+  const only = fcfg({precision: {allowed_classification: 'L1', cpu_logical: 48}})
+  const go = async (t, cfg = only, ledger) => { const f = await fleet(t, cfg); if (ledger) { f.db.exec(M.MIGRATION_SQL_V5); ledger(f.db) } return M.acquireLease(f.db, base({cfg, now: T})) }
+  assert.equal((await go('2026-12-23T12:00')).ok, true)
+  const down = await go('2026-12-23T22:10'); assert.equal(down.ok, false)
+  assert.equal(down.reason, 'scheduled_downtime'); assert.equal(down.fallback.mode, 'local')
+  const early = await go('2026-12-23T07:00'); assert.equal(early.reason, 'scheduled_downtime')
+  assert.equal((await go('2026-12-23T21:45')).ok, true)                         // 21:45 + 10 min default = 21:55, exactly the margin
+  assert.equal((await go('2026-12-23T21:46')).reason, 'window_closing')
+  assert.equal((await go('2026-12-23T21:55')).reason, 'window_closing')
+  assert.equal((await go('2026-12-23T21:59')).reason, 'window_closing')
+  // ledger median (20 min) widens the estimate
+  const led = db => { for (const e of [1200, 1200, 600]) M.recordJob(db, {worker: 'precision', job_kind: 'build', exec_s: e, finished: 1}) }
+  assert.equal((await go('2026-12-23T21:35', only, led)).ok, true)
+  assert.equal((await go('2026-12-23T21:36', only, led)).reason, 'window_closing')
+  // another job kind keeps the default
+  const t2 = await fleet('2026-12-23T21:36', only); t2.db.exec(M.MIGRATION_SQL_V5); led(t2.db)
+  assert.equal(M.acquireLease(t2.db, base({cfg: only, now: T, job_kind: 'test'})).ok, true)
+})
+
+test('dispatch falls through to an available worker when the other is closed or closing', async () => {
+  const cfg = fcfg()
+  const noon = await fleet('2026-12-23T12:00'); assert.equal(M.acquireLease(noon.db, base({cfg, now: T})).lease.worker, 'precision')   // most headroom
+  const late = await fleet('2026-12-23T21:50'); assert.equal(M.acquireLease(late.db, base({cfg, now: T})).lease.worker, 'bessie')
+  const night = await fleet('2026-12-24T02:00'); assert.equal(M.acquireLease(night.db, base({cfg, now: T})).lease.worker, 'bessie')
+  const plan = M.dispatchPlan(M.acquireLease(night.db, base({cfg, now: T})).lease, cfg, T, night.db)   // idempotent re-acquire of the same job
+  assert.equal(plan.schedule_blocked, false); assert.equal(plan.availability.reason, 'always')
+  const lease = {id: 1, worker: 'precision', job_kind: 'build', job_key: 'k', classification: 'L1'}
+  assert.equal(M.dispatchPlan(lease, cfg, at('2026-12-23T23:00'), night.db).schedule_reason, 'scheduled_downtime')
+  assert.equal(M.dispatchPlan(lease, cfg, at('2026-12-23T21:50'), night.db).schedule_reason, 'window_closing')
+  assert.equal(M.dispatchPlan(lease, cfg).schedule_blocked, undefined)   // old callers unchanged
+})
+
+test('scheduled downtime is offline_expected: no probe, no backoff, no alert', async () => {
+  const cfg = fcfg()
+  const f = await fleet('2026-12-24T01:00', cfg, {bessie: fstat.bessie(), precision: new Error('ssh down')})
+  assert.deepEqual(f.calls, ['bessie'])                                                      // precision is never contacted (never woken)
+  const [b, p] = M.listWorkers(f.db, cfg, T)
+  assert.equal(p.state, 'offline_expected'); assert.equal(p.offline_expected, true); assert.equal(p.admissible_slots, 0)
+  assert.equal(b.state, 'ok'); assert.equal(f.p.backoff('precision').fails, 0)
+  assert.deepEqual(M.workerAlerts(f.db, cfg, T), [])
+  // stale data from before the window closed also stays quiet
+  const g = await fleet('2026-12-23T21:59'); T = at('2026-12-23T22:30')
+  assert.deepEqual(M.workerAlerts(g.db, cfg, T).map(a => a.worker), ['bessie', 'precision'].filter(w => w === 'bessie'))
+  // in-window failure is a real error and does alert
+  const h = await fleet('2026-12-23T12:00', cfg, {bessie: fstat.bessie(), precision: new Error('ssh down')})
+  assert.equal(M.listWorkers(h.db, cfg, T)[1].state, 'unreachable')
+  assert.deepEqual(M.workerAlerts(h.db, cfg, T), [{worker: 'precision', state: 'unreachable'}])
+})
+
+test('disk 0 with null CpuLoadPercent is an unknown probe defect, not full and not free', async () => {
+  const d = M.parseStatus(status({DiskFreeGiB: 0, CpuLoadPercent: null}))
+  assert.equal(d.disk_free, null); assert.equal(d.disk_unknown, true)
+  const full = M.parseStatus(status({DiskFreeGiB: 0, CpuLoadPercent: 5}))
+  assert.equal(full.disk_free, 0); assert.equal(full.disk_unknown, false)
+  const cfg = fcfg({precision: {allowed_classification: 'L1', cpu_logical: 48}})
+  const f = await fleet('2026-12-23T12:00', cfg, {precision: status({DiskFreeGiB: 0, CpuLoadPercent: null})})
+  const [w] = M.listWorkers(f.db, cfg, T)
+  assert.equal(w.disk_unknown, true); assert.equal(w.admissible_slots, 0)
+  const r = M.acquireLease(f.db, base({cfg, now: T}))
+  assert.equal(r.ok, false); assert.equal(r.reason, 'telemetry_unknown'); assert.equal(r.fallback.mode, 'local')
+  const g = await fleet('2026-12-23T12:00', cfg, {precision: status({DiskFreeGiB: 0, CpuLoadPercent: 5})})   // genuinely full: not 'unknown'
+  assert.equal(M.listWorkers(g.db, cfg, T)[0].disk_unknown, false)
+  assert.notEqual(M.acquireLease(g.db, base({cfg, now: T})).reason, 'telemetry_unknown')
+  // a healthy worker still takes the job when the other one has a defective probe
+  const h = await fleet('2026-12-23T12:00', fcfg(), {bessie: fstat.bessie(), precision: status({DiskFreeGiB: 0, CpuLoadPercent: null})})
+  assert.equal(M.acquireLease(h.db, base({cfg: fcfg(), now: T})).lease.worker, 'bessie')
+})
+
+test('memory reserve stays at the stricter 2 GiB (owner minimum 1 GB is looser)', async () => {
+  const c = M.normalizeConfig(fcfg({precision: {reserve_mem_mb: 1024, cpu_logical: 48}}))
+  assert.equal(c.workers.precision.reserve_mem_mb, 2048)
+  const cfg = fcfg({bessie: {allowed_classification: 'L1', cpu_logical: 8}})
+  const f = await fleet('2026-12-23T12:00', cfg, {bessie: status({LogicalProcessors: 8, AvailableMiB: 2048 + 4000})})   // 1 GB-style headroom would admit 6 GiB; 2 GiB reserve leaves 4000
+  assert.equal(M.acquireLease(f.db, base({cfg, now: T, mem_mb: 4096})).reason, 'insufficient_capacity')
+  assert.equal(M.acquireLease(f.db, base({cfg, now: T, mem_mb: 3500, job_kind: 'smoke'})).ok, true)
+})
+
+test('evidence ledger: V5 is additive, feature-detected, opaque labels, stats', () => {
+  const db = mkdb()
+  assert.equal(M.hasLedger(db), false)
+  assert.deepEqual(M.recordJob(db, {worker: 'precision', job_kind: 'build'}), {ok: false, reason: 'ledger_unavailable'})
+  assert.equal(M.jobStats(db).ok, false)
+  assert.equal(M.estimateMinutes(db, 'build'), 10)
+  db.exec(M.MIGRATION_SQL_V5); assert.equal(M.hasLedger(db), true)
+  assert.deepEqual(M.jobStats(db), {ok: true, count: 0, failures: 0, failure_rate: 0, median_exec_s: null, tests_pass: 0, tests_fail: 0, peak_mem_mb: null, baseline_jobs: 0, time_saved_s: null})
+  const rec = o => M.recordJob(db, {worker: 'precision', job_kind: 'test', snapshot_id: 'abcdef0123456789xyz', repo_label: 'repo_a', queued: 100, started: 110, finished: 200, transfer_s: 5, exec_s: 60, exit_status: 0, ...o})
+  assert.equal(rec({}).ok, true)
+  rec({exec_s: 100, finished: 300, exit_status: 1, tests_pass: 8, tests_fail: 2, peak_mem_mb: 900, local_baseline_s: 400})
+  rec({exec_s: 20, finished: 400, local_baseline_s: 100, tests_pass: 5, peak_mem_mb: 1200})
+  assert.equal(db.prepare('SELECT snapshot_prefix s FROM compute_jobs WHERE id=1').get().s, 'abcdef012345')   // prefix only
+  const s = M.jobStats(db)
+  assert.equal(s.count, 3); assert.equal(s.failures, 1); assert.ok(Math.abs(s.failure_rate - 1 / 3) < 1e-9); assert.equal(s.median_exec_s, 60)
+  assert.deepEqual([s.tests_pass, s.tests_fail, s.peak_mem_mb, s.baseline_jobs], [13, 2, 1200, 2])
+  assert.equal(s.time_saved_s, (400 - 105) + (100 - 25))
+  assert.equal(M.jobStats(db, {since: 250}).count, 2)
+  assert.equal(M.jobStats(db, {worker: 'bessie'}).count, 0)
+  assert.equal(M.estimateMinutes(db, 'test'), 1); assert.equal(M.estimateMinutes(db, 'build'), 10)
+  assert.throws(() => rec({repo_label: '/home/user/secret repo'}), {code: 'E_INVALID'})
+  assert.throws(() => M.recordJob(db, {worker: 'Bad Name', job_kind: 'test'}), {code: 'E_INVALID'})
+})
+
+test('drainPlan: pure plan for closing/closed windows', async () => {
+  const cfg = fcfg()
+  const f = await fleet('2026-12-23T21:00')
+  const lease = M.acquireLease(f.db, base({cfg, now: T, job_key: 'long'})).lease
+  assert.equal(lease.worker, 'precision')
+  f.db.exec(M.MIGRATION_SQL_V5); M.recordJob(f.db, {worker: 'precision', job_kind: 'build', exec_s: 3600, finished: 1})
+  const snap = f.db.prepare("INSERT INTO compute_snapshots(project,classification,bytes,worker,state,created,expires) VALUES('alpha','L1',1000,'precision','held',?,?)").run(T, T + 999)
+  const before = JSON.stringify(f.db.prepare('SELECT * FROM compute_leases').all())
+  await fleet('2026-12-23T21:40', cfg, undefined, f.db)
+  const d = M.drainPlan(f.db, cfg, 'precision', T)
+  assert.equal(d.draining, true); assert.equal(d.stop_dispatch_at, at('2026-12-23T21:55')); assert.equal(d.availability.minutes_left, 20)
+  assert.deepEqual(d.actions.map(a => [a.job_key, a.action, a.target]), [['long', 'checkpoint_and_redistribute', 'bessie']])
+  assert.deepEqual(d.snapshots.map(s => [s.id, s.action]), [[Number(snap.lastInsertRowid), 'retrieve_artifacts']])
+  assert.equal(JSON.stringify(f.db.prepare('SELECT * FROM compute_leases').all()), before)   // planning mutates nothing
+  // short job fits the remaining window
+  f.db.exec('DELETE FROM compute_jobs'); M.recordJob(f.db, {worker: 'precision', job_kind: 'build', exec_s: 1500, finished: 1})
+  assert.equal(M.drainPlan(f.db, cfg, 'precision', T).actions[0].action, 'let_finish')
+  // no other worker admissible -> run local
+  const only = fcfg({precision: {allowed_classification: 'L1', cpu_logical: 48}})
+  f.db.exec('DELETE FROM compute_jobs'); M.recordJob(f.db, {worker: 'precision', job_kind: 'build', exec_s: 3600, finished: 1})
+  assert.equal(M.drainPlan(f.db, only, 'precision', T).actions[0].action, 'checkpoint_and_run_local')
+  // outside the horizon: nothing to do; always-on worker never drains; after closing everything moves
+  assert.equal(M.drainPlan(f.db, cfg, 'precision', at('2026-12-23T12:00')).draining, false)
+  await fleet('2026-12-23T22:05', cfg, undefined, f.db)
+  assert.equal(M.drainPlan(f.db, cfg, 'precision', T).actions[0].action, 'checkpoint_and_redistribute')
+  assert.equal(M.drainPlan(f.db, cfg, 'bessie', at('2026-12-23T23:00')).draining, false)
+  assert.equal(M.drainPlan(f.db, cfg, 'precision', at('2026-12-23T21:40'), {within_min: 10}).draining, false)
 })
