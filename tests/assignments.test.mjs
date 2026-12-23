@@ -204,8 +204,12 @@ test('ingesting reports: progress, replay ignored, wrong branch refused, paid-us
   assert.equal(w.db.prepare('SELECT paid_usage FROM providers').get().paid_usage, 'unknown')
   assert.equal(ownerView().owner_review_needed, true); assert.equal(ownerView().paid_usage_flags_open[0].project, 'alpha'); assert.equal(own().paid_usage_review_pending, true)
   assert.equal(code(() => w.h.assignment_create(P1, base({scope: ['docs']}))), 'E_FORBIDDEN', 'the reporter gets no new assignments')
-  assert.equal(w.h.assignment_create(P2, base({scope: ['other']})).existing, false, 'other projects are unaffected')
-  assert.equal(w.h.provider_status(P2, {id: 'duet'}).providers[0].paid_usage_review_pending, false)
+  // owner mandate: suspected paid usage suspends NEW assignments for the provider (one account) for every project until owner review,
+  // without naming the reporter and without setting the provider-wide paid_usage level
+  const e2 = (() => { try { w.h.assignment_create(P2, base({scope: ['other']})); return null } catch (e) { return e } })()
+  assert.equal(e2?.code, 'E_FORBIDDEN', 'other projects get no new assignments either while the flag is open')
+  assert.ok(!/alpha|this project/.test(e2.message), 'the refusal never names the reporting project')
+  assert.equal(w.h.provider_status(P2, {id: 'duet'}).providers[0].paid_usage_review_pending, true)
   w.h.assignment_ingest_status(P1, {text: report(a, {seq: 4, status: 'pr_open', paid_usage: 'detected'})})
   assert.equal(w.db.prepare("SELECT level FROM paid_usage_flags WHERE state='open'").get().level, 'detected', 'signals only escalate')
   assert.equal(w.db.prepare("SELECT COUNT(*) n FROM audit WHERE op='paid_usage_flag'").get().n, 2, 'flagging is audited')
