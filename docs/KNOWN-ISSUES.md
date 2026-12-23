@@ -84,6 +84,15 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
   not tested. Tests: `tests/port-fallback.test.mjs` (blocked port via a listener, all alternates blocked, a real
   Windows excluded range when the machine has one, second-daemon refusal).
 - Git spawn latency of >30 s would still fail the call, but now with an accurate error.
+- Intermittent, worker only (2026-12-23): `tests/port-fallback.test.mjs` "blocked configured port" failed once in a
+  full-suite run on an always-on worker. The daemon printed a normal start on the configured port and no fallback
+  line, although the test's listener had been started on that port. Not reproduced: the same file passed 8/8 alone on
+  the coordinator, and the test passed in the other full-suite runs on the same worker that day. The daemon sets no
+  address-reuse option, so a true double bind on 127.0.0.1 is not expected on Windows. Leading hypotheses (unproven):
+  the listener was not yet or no longer bound when the daemon bound, or the port was taken over between the sandbox's
+  free-port probe and the listener under full-suite concurrency. The test now asserts the listener is bound before the
+  daemon starts and prints the configured port, listener port and state, daemon.json and the daemon's output on
+  failure, so the next occurrence identifies the cause. Not treated as fixed by a passing rerun.
 
 ## Compartment follow-ups (open, from the 0.14.0 isolation review)
 

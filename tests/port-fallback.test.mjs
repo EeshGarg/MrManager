@@ -45,8 +45,12 @@ test('blocked configured port: daemon falls back, publishes the live port, clien
   const sb = await sandbox({tag: 'mr-pf-'})
   const blocker = await listenOn(sb.port)   // a non-MrManager program owns the configured port
   try {
+    // Diagnostics for an intermittent worker-only failure (docs/KNOWN-ISSUES.md): confirm the blocker really holds the port first.
+    assert.equal(blocker.s.listening, true, 'blocker must be listening before the daemon starts')
+    assert.equal(blocker.port, sb.port)
     const d = await sb.startDaemon()
-    assert.match(d.out(), /fallback port: configured port \d+ could not be bound/)
+    assert.match(d.out(), /fallback port: configured port \d+ could not be bound/,
+      `configured=${sb.port} blocker=${blocker.port} blocker_listening=${blocker.s.listening} daemon_json=${(() => { try { return readFileSync(sb.paths.daemonFile, 'utf8') } catch { return 'missing' } })()} out=${d.out()} err=${d.err?.() ?? ''}`)
     const disc = readJson(sb.paths.discovery), dj = readJson(sb.paths.daemonFile)
     assert.equal(disc.daemon.running, true)
     assert.notEqual(dj.port, sb.port)
