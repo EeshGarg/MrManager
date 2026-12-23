@@ -109,7 +109,8 @@ test('state machine: valid path, invalid moves raise, terminals are final', () =
   assert.equal(code(() => to('in_progress')), 'E_CONFLICT'); assert.equal(code(() => to('accepted')), 'E_CONFLICT')
   assert.equal(dispatch(w, id).assignment.status, 'dispatched')
   for (const s of ['acknowledged', 'in_progress', 'pr_open']) assert.equal(to(s), s)
-  for (const s of ['verifying', 'accepted', 'rejected']) assert.equal(code(() => to(s)), 'E_FORBIDDEN', 'projects cannot self-verify or self-accept')
+  for (const [s, c] of [['verifying', 'E_FORBIDDEN'], ['accepted', 'E_CONFLICT'], ['rejected', 'E_FORBIDDEN']]) assert.equal(code(() => to(s)), c, 'projects cannot self-verify or self-accept (accepted is not even a legal move from pr_open)')
+  assert.equal(w.h.assignment_get(P1, {id}).assignment.status, 'pr_open')
   assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, null, 'a refused self-accept records no verified activity')
   for (const s of ['verifying', 'accepted']) assert.equal(w.h.assignment_review(OWNER, {id, status: s}).assignment.status, s)
   assert.equal(code(() => to('in_progress')), 'E_CONFLICT'); assert.equal(code(() => w.h.assignment_cancel(P1, {id})), 'E_CONFLICT')
@@ -363,7 +364,8 @@ test('projects cannot self-verify, self-accept or self-reject; review is owner-o
   const id = w.h.assignment_create(P1, base()).assignment.id
   dispatch(w, id)
   w.h.assignment_update(P1, {id, status: 'in_progress'}); w.h.assignment_update(P1, {id, status: 'pr_open'})
-  for (const s of ['verifying', 'accepted', 'rejected', 'expired']) assert.equal(code(() => w.h.assignment_update(P1, {id, status: s})), 'E_FORBIDDEN', s)
+  for (const [s, c] of [['verifying', 'E_FORBIDDEN'], ['accepted', 'E_CONFLICT'], ['rejected', 'E_FORBIDDEN'], ['expired', 'E_FORBIDDEN']]) assert.equal(code(() => w.h.assignment_update(P1, {id, status: s})), c, s)
+  assert.equal(w.h.assignment_get(P1, {id}).assignment.status, 'pr_open', 'nothing moved')
   assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, null)
   const mcp = new Set(mcpTools().map(t => t.name))
   for (const n of ['assignment_review', 'paid_usage_review']) { assert.equal(OPS[n].auth, 'owner'); assert.equal(mcp.has(n), false, n) }
