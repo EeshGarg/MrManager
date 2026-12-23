@@ -1,75 +1,164 @@
-// A single local owner configures voting weights and minimum shares.
-// Shares are points in a planning budget, never provider credits.
-export function check(ok, message) { if (!ok) throw Error(message) }
-const sum = list => list.reduce((a,b)=>a+b,0)
-export function validate(projects) {
-  const ids = Object.keys(projects)
-  check(ids.length && ids.length <= 100, 'invalid roster size')
+// Shimmy hourly council for one provider pool. Pure functions; the daemon persists state atomically.
+// Shares are points of an internal authorization budget (100 per pool per hour), never provider credits.
+// Lifecycle per UTC hour: debate (00-19), revision (20-39), vote (40-59).
+// A plan that wins both chambers governs the NEXT full hour; without a winner the governing plan carries over.
+import {check, words} from './lib/schema.mjs'
+export {check}
+
+const sum = list => list.reduce((a, b) => a + b, 0)
+export const MAX_WORDS = 150
+export const MAX_REQUESTS = 200
+export const ID = /^[a-z][a-z0-9-]{0,39}$/
+
+export function validate(roster) {
+  const ids = Object.keys(roster)
+  check(ids.length >= 1 && ids.length <= 100, 'invalid roster size')
   for (const id of ids) {
-    const {weight, floor} = projects[id]
-    check(/^[a-z][a-z0-9-]{0,39}$/.test(id) && id!=='abstain' && !(id in Object.prototype), 'invalid id')
-    check(Number.isInteger(weight) && weight > 0 && weight <= 100 &&
-      Number.isInteger(floor) && floor >= 0 && floor <= weight, 'invalid weight or floor')
+    const {weight, floor} = roster[id]
+    check(ID.test(id) && id !== 'abstain' && !(id in Object.prototype), 'invalid id ' + id)
+    check(Number.isInteger(weight) && weight > 0 && weight <= 1000 && Number.isInteger(floor) && floor >= 0 && floor <= 100,
+      'invalid weight or floor for ' + id)
   }
-  check(sum(ids.map(id=>projects[id].weight))===100, 'weights must total 100')
 }
-export function start(projects,epoch) {
-  validate(projects)
-  return {epoch, proposals:{}, votes:{}, shares:Object.fromEntries(
-    Object.entries(projects).map(([id,p])=>[id,p.weight])), transfers:[], requests:{}, passed:null}
+// Weights normalised to 100 points (largest remainder, ties by id). Floors are capped at baseline.
+export function baseline(roster) {
+  const ids = Object.keys(roster).sort()
+  const total = sum(ids.map(id => roster[id].weight))
+  const raw = ids.map(id => roster[id].weight * 100 / total)
+  const out = Object.fromEntries(ids.map((id, i) => [id, Math.floor(raw[i])]))
+  const order = ids.map((id, i) => [id, raw[i] - Math.floor(raw[i])]).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1))
+  for (let i = 0, left = 100 - sum(Object.values(out)); i < left; i++) out[order[i][0]]++
+  return out
 }
-export function phase(seconds) {
-  return ['debate','revision','vote'][Math.floor(seconds%3600/1200)]
+export function floors(roster) {
+  const base = baseline(roster)
+  return Object.fromEntries(Object.keys(roster).map(id => [id, Math.min(roster[id].floor, base[id])]))
 }
-export function apply(s, roster, actor, op, a, now) {
-  const ids=Object.keys(roster)
-  check(ids.includes(actor),'unknown project')
-  check(a.epoch===s.epoch && s.epoch===Math.floor(now/3600),'stale epoch')
-  const stage=phase(now)
-  if(op==='propose') {
-    check(stage!=='vote','ballot frozen')
-    const {shares,reason}=a
-    check(shares && Object.keys(shares).length===ids.length &&
-      ids.every(id=>Number.isInteger(shares[id]) && shares[id]>=roster[id].floor) &&
-      sum(Object.values(shares))===100,'invalid allocation')
-    check(typeof reason==='string' && reason.trim() && reason.length<=1600 &&
-      reason.trim().split(/\s+/).length<=150,'reason must be 1-150 words')
-    const rows=s.proposals[actor]??=[]
-    check(!rows.some(p=>p.stage===stage),'already submitted this round')
-    rows.push({stage,shares,reason})
-  } else if(op==='vote') {
-    check(stage==='vote' && !s.passed && !s.votes[actor],'vote unavailable')
-    const choice=a.choice
-    check(choice==='abstain' || (ids.includes(choice) && s.proposals[choice]),'unknown proposal')
-    s.votes[actor]=choice
-    const yes=ids.filter(id=>s.votes[id]===choice)
-    if(choice!=='abstain' && yes.length*2>ids.length &&
-       sum(yes.map(id=>roster[id].weight))>50) {
-      // Preserve previously accepted transfers even if a new plan wins.
-      const next={...s.proposals[choice].at(-1).shares}
-      for(const {from,to,points} of s.transfers) { next[from]-=points; next[to]+=points }
-      if(ids.every(id=>next[id]>=roster[id].floor)) {
-        s.shares=next
-        s.passed=choice
-      } else s.conflict='existing transfers conflict with ballot; retain current shares'
+function validShares(roster, shares) {
+  const ids = Object.keys(roster), f = floors(roster)
+  return !!shares && Object.keys(shares).length === ids.length &&
+    ids.every(id => Number.isInteger(shares[id]) && shares[id] >= f[id]) && sum(Object.values(shares)) === 100
+}
+export const sameRoster = (a, b) => JSON.stringify(Object.keys(a).sort().map(k => [k, a[k]])) === JSON.stringify(Object.keys(b).sort().map(k => [k, b[k]]))
+
+// carry: {roster, shares} governing plan handed over from the previous epoch.
+export function start(roster, epoch, carry = null) {
+  validate(roster)
+  const inherited = carry && sameRoster(carry.roster, roster) && validShares(roster, carry.shares)
+  const base = inherited ? {...carry.shares} : baseline(roster)
+  return {epoch, roster, base, shares: {...base}, source: inherited ? 'carried' : 'baseline',
+    statements: {}, proposals: {}, votes: {}, requests: {}, transfers: [], passed: null, next: null}
+}
+// Roster stays open until the first roster-dependent action of the hour, then freezes.
+export const frozen = s => Object.keys(s.proposals).length > 0 || Object.keys(s.votes).length > 0 || Object.keys(s.requests).length > 0
+export function reroster(s, roster, carry) {
+  if (frozen(s) || sameRoster(s.roster, roster)) return s
+  return {...start(roster, s.epoch, carry), statements: Object.fromEntries(Object.entries(s.statements).filter(([id]) => roster[id]))}
+}
+export function phase(seconds) { return ['debate', 'revision', 'vote'][Math.floor(seconds % 3600 / 1200)] }
+
+const STATEMENT_FIELDS = ['task', 'remaining', 'requested', 'minimum', 'deadline', 'utilization', 'dependencies', 'justification']
+export function statementWords(st) { return sum(STATEMENT_FIELDS.map(k => words(st?.[k] ?? ''))) }
+
+function transfer(s, from, to, points) {
+  const f = floors(s.roster)
+  check(s.shares[from] - points >= f[from], 'protected reserve: donor would fall below floor', 'E_CONFLICT')
+  s.shares[from] -= points
+  s.shares[to] += points
+  s.transfers.push({from, to, points})
+}
+
+export function apply(s, actor, op, a, now) {
+  const roster = s.roster, ids = Object.keys(roster)
+  check(ids.includes(actor), 'project not in this council roster (joins next epoch)', 'E_FORBIDDEN')
+  check(a.epoch === s.epoch && s.epoch === Math.floor(now / 3600), 'stale epoch', 'E_STALE_EPOCH')
+  const stage = phase(now)
+  if (op === 'statement') {
+    check(stage !== 'vote', 'statements close at minute 40', 'E_PHASE')
+    const st = Object.fromEntries(STATEMENT_FIELDS.filter(k => a[k] !== undefined).map(k => [k, String(a[k])]))
+    check(Object.keys(st).length && statementWords(st) <= MAX_WORDS, 'statement must be 1-150 words in total')
+    s.statements[actor] = {...st, stage, at: now}
+  } else if (op === 'propose') {
+    check(stage !== 'vote', 'ballot frozen', 'E_PHASE')
+    check(validShares(roster, a.shares), 'invalid allocation: every roster project, integer >= floor, total 100')
+    check(typeof a.reason === 'string' && words(a.reason) >= 1 && words(a.reason) <= MAX_WORDS && a.reason.length <= 1600, 'reason must be 1-150 words')
+    const rows = s.proposals[actor] ??= []
+    check(!rows.some(p => p.stage === stage), 'already submitted this round', 'E_CONFLICT')
+    rows.push({stage, shares: {...a.shares}, reason: a.reason, at: now})
+  } else if (op === 'vote') {
+    check(stage === 'vote', 'voting opens at minute 40', 'E_PHASE')
+    check(!s.passed, 'a plan already passed this hour', 'E_CONFLICT')
+    check(!s.votes[actor], 'one ballot per project', 'E_CONFLICT')
+    check(a.choice === 'abstain' || (ids.includes(a.choice) && s.proposals[a.choice]), 'unknown proposal', 'E_NOT_FOUND')
+    s.votes[actor] = a.choice
+    if (a.choice !== 'abstain') {
+      const yes = ids.filter(id => s.votes[id] === a.choice)
+      const total = sum(ids.map(id => roster[id].weight))
+      // Chamber A: one vote per project. Chamber B: owner weights. Strict majority of the full roster in both.
+      if (yes.length * 2 > ids.length && sum(yes.map(id => roster[id].weight)) * 2 > total) {
+        s.passed = a.choice
+        s.next = {...s.proposals[a.choice].at(-1).shares}
+        s.passedAt = now
+      }
     }
-  } else if(op==='request') {
-    check(ids.includes(a.from) && a.from!==actor && Number.isInteger(a.points)
-      && a.points>0 && a.points<=100,'invalid request')
-    const id=String(Object.keys(s.requests).length+1)
-    check(Number(id)<=200,'request limit')
-    s.requests[id]={from:a.from,to:actor,points:a.points,status:'pending'}
-  } else if(op==='respond') {
-    const r=s.requests[a.id]
-    check(r?.from===actor && r.status==='pending','invalid donor or closed request')
-    check(Number.isInteger(a.points) && a.points>=0 && a.points<=r.points,'invalid amount')
-    check(s.shares[actor]-a.points>=roster[actor].floor,'protected reserve')
-    if(a.points) {
-      s.shares[actor]-=a.points
-      s.shares[r.to]+=a.points
-      s.transfers.push({from:actor,to:r.to,points:a.points})
-    }
-    r.status=a.points?'accepted':'denied'
-    r.granted=a.points
-  } else throw Error('unknown operation')
+  } else if (op === 'request') {
+    check(ids.includes(a.from) && a.from !== actor, 'invalid donor')
+    check(Number.isInteger(a.points) && a.points > 0 && a.points <= 100, 'points must be 1-100')
+    check(a.note === undefined || words(a.note) <= MAX_WORDS, 'note must be at most 150 words')
+    const id = String(Object.keys(s.requests).length + 1)
+    check(Number(id) <= MAX_REQUESTS, 'request limit reached', 'E_RATE_LIMIT')
+    s.requests[id] = {from: a.from, to: actor, points: a.points, note: a.note ?? null, status: 'REQUESTED', at: now}
+    return {id}
+  } else if (op === 'respond') {
+    const r = s.requests[a.id]
+    check(r, 'unknown request', 'E_NOT_FOUND')
+    // v0.6 compatibility: {id, points} with 0 = reject.
+    const action = a.action ?? (a.points ? 'ACCEPT' : 'REJECT')
+    if (r.status === 'REQUESTED') {
+      check(r.from === actor, 'only the donor can respond', 'E_FORBIDDEN')
+      if (action === 'ACCEPT') {
+        const pts = a.points ?? r.points
+        check(Number.isInteger(pts) && pts > 0 && pts <= r.points, 'invalid amount')
+        transfer(s, r.from, r.to, pts)
+        Object.assign(r, {status: 'ACCEPTED', granted: pts})
+      } else if (action === 'COUNTER') {
+        check(Number.isInteger(a.points) && a.points > 0 && a.points < r.points, 'counteroffer must be below the requested points')
+        Object.assign(r, {status: 'COUNTERED', counter: a.points})
+      } else if (action === 'REJECT') r.status = 'REJECTED'
+      else check(false, 'action must be ACCEPT, COUNTER or REJECT')
+    } else if (r.status === 'COUNTERED') {
+      check(r.to === actor, 'only the requester answers a counteroffer', 'E_FORBIDDEN')
+      if (action === 'ACCEPT') { transfer(s, r.from, r.to, r.counter); Object.assign(r, {status: 'ACCEPTED', granted: r.counter}) }
+      else if (action === 'REJECT') r.status = 'REJECTED'
+      else check(false, 'answer a counteroffer with ACCEPT or REJECT')
+    } else check(false, 'request is closed', 'E_CONFLICT')
+    r.closedAt = now
+  } else if (op === 'cancel') {
+    const r = s.requests[a.id]
+    check(r && r.to === actor && ['REQUESTED', 'COUNTERED'].includes(r.status), 'only the requester can cancel an open request', 'E_CONFLICT')
+    Object.assign(r, {status: 'CANCELLED', closedAt: now})
+  } else check(false, 'unknown operation', 'E_UNSUPPORTED')
+  return {}
+}
+
+// Close an epoch: open requests expire (no debt carries over), governing plan is handed on.
+export function close(s) {
+  for (const r of Object.values(s.requests)) if (['REQUESTED', 'COUNTERED'].includes(r.status)) r.status = 'EXPIRED'
+  s.closed = true
+  return {roster: s.roster, shares: s.next ?? s.base}
+}
+
+export function transcript(s, pool) {
+  const hh = new Date(s.epoch * 3600000).toISOString().slice(0, 13).replace('T', ' ') + ':00Z'
+  const L = [`# Shimmy council ${pool} - ${hh} (epoch ${s.epoch})`, '',
+    `Mode: advisory. Points are internal authorization budget, not provider credits. Opening shares (${s.source}): ` +
+    Object.entries(s.base).map(([k, v]) => `${k}=${v}`).join(', '), '', '## Statements', '']
+  for (const [id, st] of Object.entries(s.statements)) L.push(`- **${id}** (${st.stage}): ` + Object.entries(st).filter(([k]) => !['stage', 'at'].includes(k)).map(([k, v]) => `${k}: ${v}`).join('; '))
+  L.push('', '## Proposals', '')
+  for (const [id, rows] of Object.entries(s.proposals)) for (const p of rows) L.push(`- **${id}** (${p.stage}): ${Object.entries(p.shares).map(([k, v]) => `${k}=${v}`).join(', ')} - ${p.reason}`)
+  L.push('', '## Votes', '', ...Object.entries(s.votes).map(([id, c]) => `- ${id}: ${c}`))
+  L.push('', `Result: ${s.passed ? `**${s.passed}** passed both chambers; governs the next hour` : 'no plan passed; governing plan carries over'}`)
+  L.push('', '## Transfers', '', ...Object.entries(s.requests).map(([id, r]) => `- #${id} ${r.to} asks ${r.from} for ${r.points}: ${r.status}${r.granted ? ' (' + r.granted + ')' : ''}${r.counter ? ' counter ' + r.counter : ''}`))
+  L.push('', `Current shares: ${Object.entries(s.shares).map(([k, v]) => `${k}=${v}`).join(', ')}`, '')
+  return L.join('\n')
 }

@@ -1,105 +1,202 @@
-import {pathToFileURL} from 'node:url'
+// node --test test.mjs   (synthetic projects only; sandboxed under a temp MR_ROOT; never touches live paths)
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {apply,start} from './council.mjs'
-import {snapshot} from './monitor.mjs'
-import {spawn,execFileSync} from 'node:child_process'
-import {once} from 'node:events'
-import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs'
+import {execFileSync, spawn} from 'node:child_process'
+import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-const roster={a:{weight:60,floor:30},b:{weight:25,floor:10},c:{weight:15,floor:5}}
-const plan={epoch:0,shares:{a:40,b:40,c:20},reason:'test'}
-test('both chambers required, votes frozen, one ballot per project',()=>{
-  for(const order of ['abc','bca']){
-    const s=start(roster,0)
-    apply(s,roster,'b','propose',plan,0)
-    assert.throws(()=>apply(s,roster,'b','propose',plan,10))
-    apply(s,roster,'b','propose',plan,1200)
-    assert.throws(()=>apply(s,roster,'a','propose',plan,2400))
-    for(const [index,id] of [...order].entries()){
-      const vote=()=>apply(s,roster,id,'vote',{epoch:0,choice:'b'},2550)
-      if(!s.passed)vote()
+import {apply, start, close, baseline, reroster, phase} from './council.mjs'
+import {snapshot} from './monitor.mjs'
+import {validate} from './lib/schema.mjs'
+import {OPS} from './lib/ops.mjs'
+import {parseCodexLine} from './lib/telemetry.mjs'
+import {redactRemote} from './lib/identity.mjs'
+
+const roster = {a: {weight: 60, floor: 30}, b: {weight: 25, floor: 10}, c: {weight: 15, floor: 5}}
+const plan = {epoch: 0, shares: {a: 40, b: 40, c: 20}, reason: 'test'}
+
+test('both chambers required, ballot frozen, one ballot per project, plan governs next hour', () => {
+  for (const order of ['abc', 'bca']) {
+    const s = start(roster, 0)
+    apply(s, 'b', 'propose', plan, 0)
+    assert.throws(() => apply(s, 'b', 'propose', plan, 10))
+    apply(s, 'b', 'propose', plan, 1200)
+    assert.throws(() => apply(s, 'a', 'propose', plan, 2400))
+    for (const [i, id] of [...order].entries()) {
+      const vote = () => apply(s, id, 'vote', {epoch: 0, choice: 'b'}, 2550)
+      if (!s.passed) vote()
       assert.throws(vote)
-      assert.equal(s.passed,index>=(order==='abc'?1:2)?'b':null)
+      assert.equal(s.passed, i >= (order === 'abc' ? 1 : 2) ? 'b' : null)
     }
-    assert.deepEqual(s.shares,plan.shares)
+    assert.deepEqual(s.shares, {a: 60, b: 25, c: 15}, 'current hour unchanged')
+    const next = start(roster, 1, close(s))
+    assert.deepEqual(next.shares, plan.shares)
+    assert.equal(next.source, 'carried')
+    assert.deepEqual(start(roster, 2, close(next)).shares, plan.shares, 'carries over while nothing new passes')
   }
 })
-test('invalid floor, total, stale epoch and unknown identity fail',()=>{
-  const s=start(roster,0)
-  for(const shares of [{a:20,b:60,c:20},{a:50,b:30,c:30}])
-    assert.throws(()=>apply(s,roster,'a','propose',{...plan,shares},100))
-  assert.throws(()=>apply(s,roster,'z','propose',plan,10))
-  assert.throws(()=>apply(s,roster,'a','propose',plan,3600))
+test('invalid floor, total, stale epoch and unknown identity fail', () => {
+  const s = start(roster, 0)
+  for (const shares of [{a: 20, b: 60, c: 20}, {a: 50, b: 30, c: 30}]) assert.throws(() => apply(s, 'a', 'propose', {...plan, shares}, 100))
+  assert.throws(() => apply(s, 'z', 'propose', plan, 10))
+  assert.throws(() => apply(s, 'a', 'propose', plan, 3600))
+  assert.throws(() => apply(s, 'a', 'propose', {...plan, reason: 'x '.repeat(151)}, 10))
 })
-test('transfers require donor, reject replay and protect floor',()=>{
-  const s=start(roster,0)
-  apply(s,roster,'b','request',{epoch:0,from:'a',points:40},10)
-  const grant=(actor,points)=>apply(s,roster,actor,'respond',{epoch:0,id:'1',points},11)
-  assert.throws(()=>grant('b',10))
-  assert.throws(()=>grant('a',31))
-  grant('a',10)
-  assert.throws(()=>grant('a',10))
-  assert.deepEqual(s.shares,{a:50,b:35,c:15})
+test('transfer lifecycle: request, counter, accept, reject, cancel, expire, protected reserve', () => {
+  const s = start(roster, 0)
+  apply(s, 'b', 'request', {epoch: 0, from: 'a', points: 40}, 10)
+  const r = (actor, a) => apply(s, actor, 'respond', {epoch: 0, id: '1', ...a}, 11)
+  assert.throws(() => r('b', {action: 'ACCEPT'}), /donor/)
+  assert.throws(() => r('a', {action: 'ACCEPT'}), /protected reserve/)
+  r('a', {action: 'COUNTER', points: 10})
+  assert.throws(() => r('a', {action: 'ACCEPT'}), /requester/)
+  r('b', {action: 'ACCEPT'})
+  assert.deepEqual(s.shares, {a: 50, b: 35, c: 15})
+  assert.throws(() => r('a', {action: 'ACCEPT'}), /closed/)
+  apply(s, 'c', 'request', {epoch: 0, from: 'b', points: 5}, 12)
+  apply(s, 'c', 'cancel', {epoch: 0, id: '2'}, 13)
+  apply(s, 'c', 'request', {epoch: 0, from: 'b', points: 5}, 14)
+  close(s)
+  assert.equal(s.requests['2'].status, 'CANCELLED')
+  assert.equal(s.requests['3'].status, 'EXPIRED')
 })
-test('window age evaluated independently and resets invalidate rate',()=>{
-  const w={used_percentage:5,captured_at:900,resets_at:2000}
-  const first=snapshot({windows:{five_hour:w,seven_day:w}},1000)
-  assert.equal(first.ready,true)
-  const next={...w,captured_at:1300,resets_at:3000,used_percentage:10}
-  const mixed=snapshot({windows:{five_hour:next,seven_day:w}},1300,first)
-  assert.equal(mixed.ready,false)
-  assert.equal(mixed.windows.five_hour.pointsPerHour,null)
-  assert.equal(snapshot({},10).ready,false)
+test('baseline normalises arbitrary weights; roster open until first action', () => {
+  assert.deepEqual(baseline({x: {weight: 1, floor: 0}, y: {weight: 1, floor: 0}, z: {weight: 1, floor: 0}}), {x: 34, y: 33, z: 33})
+  let s = start({x: {weight: 10, floor: 0}}, 0)
+  s = reroster(s, {x: {weight: 10, floor: 0}, y: {weight: 10, floor: 0}}, null)
+  assert.deepEqual(s.shares, {x: 50, y: 50})
+  apply(s, 'x', 'propose', {epoch: 0, shares: {x: 60, y: 40}, reason: 'go'}, 5)
+  assert.equal(reroster(s, {x: {weight: 10, floor: 0}}, null), s, 'frozen after first proposal')
+  assert.equal(phase(2400), 'vote')
 })
-test('isolated HTTP, CLI, MCP, durable state and no provider traffic',async()=>{
-  const root=mkdtempSync(join(tmpdir(),'mr-test-'))
-  const env={...process.env,HOME:root,USERPROFILE:root,MR_HOME:root,MR_USAGE_READER:'',MR_PORT:String(50000+Math.floor(Math.random()*12000))}
-  const cli=(...args)=>execFileSync(process.execPath,['mr.mjs',...args],{env,encoding:'utf8'})
-  cli('init')
-  const {projects}=JSON.parse(readFileSync(join(root,'owner.json')))
-  const clock=join(root,'clock')
-  const preload=join(root,'test-time.mjs')
-  writeFileSync(clock,'10')
-  writeFileSync(preload,`import fs from 'node:fs'; Date.now=()=>1000*Number(fs.readFileSync(${JSON.stringify(clock)},'utf8'))`)
-  let server
-  async function up(){
-    server=spawn(process.execPath,['--import', pathToFileURL(preload).href,'mr.mjs','serve'],{env})
-    await Promise.race([once(server.stdout,'data'),once(server,'exit').then(()=>{throw Error('server exit')})])
+test('telemetry: windows independent, resets invalidate rate, Codex log parsing', () => {
+  const w = {used_percentage: 5, captured_at: 900, resets_at: 2000}
+  const first = snapshot({windows: {five_hour: w, seven_day: w}}, 1000)
+  assert.equal(first.ready, true)
+  const mixed = snapshot({windows: {five_hour: {...w, captured_at: 1300, resets_at: 3000, used_percentage: 10}, seven_day: w}}, 1300, first)
+  assert.equal(mixed.ready, false)
+  assert.equal(mixed.windows.five_hour.pointsPerHour, null)
+  assert.equal(snapshot({}, 10).ready, false)
+  const line = JSON.stringify({timestamp: '2026-12-09T03:22:56.849Z', payload: {type: 'token_count', rate_limits: {primary: {used_percent: 17, window_minutes: 300, resets_at: 1796804308}, secondary: {used_percent: 12, window_minutes: 10080, resets_at: 1797372701}}}})
+  const c = parseCodexLine(line)
+  assert.equal(c.windows.five_hour.used_percentage, 17)
+  assert.equal(c.windows.seven_day.used_percentage, 12)
+})
+test('schema validation and redaction', () => {
+  assert.throws(() => validate(OPS.vote.input, {epoch: 1, choice: 'a', extra: 1}))
+  assert.throws(() => validate(OPS.heartbeat.input, {session: 'bad session!'}))
+  validate(OPS.propose.input, {epoch: 1, shares: {a: 100}, reason: 'ok'})
+  assert.equal(redactRemote('https://user:tok@github.com/x/y.git'), 'https://github.com/x/y.git')
+})
+
+test('sandboxed install, registration, MCP, live council, transfers, restart, uninstall', {timeout: 240000}, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-it-'))
+  const port = 50000 + Math.floor(Math.random() * 12000)
+  const clock = join(root, 'clock')
+  const home = join(root, 'home')
+  const T0 = 1800000000 - 1800000000 % 3600 + 3600 * 10   // aligned synthetic hour
+  const setClock = t => writeFileSync(clock, String(t))
+  setClock(T0 + 10)
+  const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', MR_TEST_CLOCK_FILE: clock, MR_HOME_OVERRIDE: home}
+  mkdirSync(join(root, 'config'), {recursive: true})
+  writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({port, approval: {auto_approve_under: [join(root, 'repos')]}, telemetry: {claude: {reader: null}, codex: {}}}))
+  mkdirSync(join(home, '.claude', 'state'), {recursive: true})
+  writeFileSync(join(home, '.claude', 'state', 'usage.json'), JSON.stringify({updated_at: T0, windows: {five_hour: {used_percentage: 20, captured_at: T0, resets_at: T0 + 9000}, seven_day: {used_percentage: 30, captured_at: T0, resets_at: T0 + 400000}}}))
+  const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']})
+  const repo = (base, name) => { const d = join(root, base, name); mkdirSync(d, {recursive: true}); git(d, 'init', '-q'); git(d, '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'init'); return d }
+  const [A, B, Cr] = ['alpha', 'beta', 'gamma'].map(n => repo('repos', n))
+  const OUT = repo('outside', 'delta')
+  const mr = (cwd, ...args) => {
+    try { return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
+    catch (e) { if (e.stdout) return JSON.parse(e.stdout); throw e }
   }
-  async function down(){const done=once(server,'exit');server.kill();await done}
-  try{
-    await up()
-    env.MR_KEY=projects.alpha.key
-    const run=(op,a={})=>JSON.parse(cli(op,JSON.stringify(a)))
-    assert.equal((await fetch('http://127.0.0.1:'+env.MR_PORT+'/health')).status,403)
-    assert.equal(run('usage').ready,false)
-    run('register',{session:'one'})
-    assert.equal(run('health').active,1)
-    const e={event:'event1',tokens:100,tasks:2}
-    assert.equal(run('report',e).recorded,true)
-    assert.equal(run('report',e).recorded,false)
-    const msg=[{method:'initialize'},{method:'tools/list'},{method:'tools/call',params:{name:'health'}}]
-    const reply=execFileSync(process.execPath,['mr.mjs','mcp'],{env,encoding:'utf8',
-      input:msg.map((m,id)=>JSON.stringify({...m,id,jsonrpc:'2.0'})).join('\n')+'\n'}).trim().split('\n').map(x=>JSON.parse(x).result)
-    assert.equal(reply[1].tools.length,14)
-    assert.equal(JSON.parse(reply[2].content[0].text).actor,'alpha')
-    const shares={alpha:40,beta:40,gamma:20}
-    run('propose',{epoch:0,shares,reason:'release'})
-    writeFileSync(clock,'2450')
-    assert.equal(run('vote',{epoch:0,choice:'alpha'}).passed,null)
-    await down()
-    await up()
-    assert.equal(run('economics').rows[0].tokensPerTask,50)
-    env.MR_KEY=projects.beta.key
-    assert.deepEqual(run('knowledge').rows,[])
-    assert.equal(run('vote',{epoch:0,choice:'alpha'}).passed,'alpha')
-    assert.deepEqual(run('council').shares,shares)
-    writeFileSync(clock,'3610')
-    assert.equal(run('council').shares.alpha,45)
-  }finally{
-    if(server?.exitCode===null && !server.killed)await down()
-    rmSync(root,{recursive:true,force:true})
+  const installed = (cwd, ...args) => {
+    try { return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'app', 'current', 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
+    catch (e) { if (e.stdout) return JSON.parse(e.stdout); throw e }
+  }
+  try {
+    const ins = mr(root, 'install')
+    assert.equal(ins.installed, '0.7.0', JSON.stringify(ins))
+    const disc = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8'))
+    assert.equal(disc.daemon.running, true)
+    assert.ok(!/[a-f0-9]{64}/.test(JSON.stringify(disc)), 'discovery has no secrets')
+    assert.equal(mr(root, 'verify').ok, true)
+
+    const ids = {}
+    for (const [d, n] of [[A, 'a'], [B, 'b'], [Cr, 'c']]) {
+      const r = installed(d, 'register', '--root', '.', '--provider', 'claude')
+      assert.ok(['REGISTERED', 'QUEUED'].includes(r.status), JSON.stringify(r))
+      ids[n] = r.project
+    }
+    assert.equal(installed(A, 'status').caller.pools.claude, 'REGISTERED')
+    // Same logical project across worktrees; second session does not add a voter.
+    git(A, 'worktree', 'add', '-q', join(root, 'wt-alpha'))
+    assert.equal(installed(join(root, 'wt-alpha'), 'register', '--provider', 'claude').project, ids.a)
+    // Outside the approved root: pending until the owner approves.
+    const pend = installed(OUT, 'register')
+    assert.equal(pend.status, 'PENDING_APPROVAL')
+    assert.equal(installed(OUT, 'allocation').error.code, 'E_NOT_REGISTERED')
+    assert.equal(installed(root, 'approve', pend.project).status, 'APPROVED')
+
+    // Telemetry from the (synthetic) monitor cache, provider-reported.
+    const usage = installed(A, 'usage')
+    assert.equal(usage.pools.claude.windows.five_hour.used, 20)
+    assert.equal(usage.pools.claude.ready, true)
+
+    // MCP: tools exclude owner operations; calls act as the repo's project; auto-registration.
+    const mcp = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'app', 'current', 'mr.mjs'), 'mcp', '--provider', 'claude'], {cwd: B, env})
+    let buf = ''
+    const replies = []
+    mcp.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { replies.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1) } })
+    const rpc = (id, method, params) => mcp.stdin.write(JSON.stringify({jsonrpc: '2.0', id, method, params}) + '\n')
+    rpc(1, 'initialize', {protocolVersion: '2025-06-18'}); rpc(2, 'tools/list'); rpc(3, 'tools/call', {name: 'allocation', arguments: {}})
+    for (let i = 0; i < 100 && replies.length < 3; i++) await new Promise(r => setTimeout(r, 100))
+    const byId = Object.fromEntries(replies.map(r => [r.id, r.result]))
+    assert.equal(byId[1].protocolVersion, '2025-06-18')
+    assert.ok(!byId[2].tools.some(t => ['approve', 'deny', 'projects', 'shutdown'].includes(t.name)))
+    assert.equal(byId[3].structuredContent.project, ids.b, JSON.stringify(byId[3]))
+    const mcpExit = new Promise(r => mcp.on('exit', r))
+    mcp.stdin.end()
+    await mcpExit
+
+    // Council: roster = the three active projects (delta approved but has no live session yet).
+    const c0 = installed(A, 'council')
+    assert.deepEqual(Object.keys(c0.roster).sort(), [ids.a, ids.b, ids.c].sort())
+    installed(A, 'statement', '--task', 'release', '--requested', '50', '--minimum', '30')
+    const shares = `${ids.a}=50,${ids.b}=30,${ids.c}=20`
+    installed(A, 'propose', '--shares', shares, '--reason', 'Release tests need capacity')
+    setClock(T0 + 2450)
+    assert.equal(installed(A, 'vote', ids.a).council.passed, null)
+    // Restart the daemon mid-vote: state must survive.
+    installed(root, 'daemon', 'restart')
+    assert.equal(installed(B, 'vote', ids.a).council.passed, ids.a)
+    assert.equal(installed(Cr, 'vote', ids.a).error.code, 'E_CONFLICT')
+    // Transfers within the current hour.
+    const req = installed(Cr, 'request', ids.b, '5')
+    installed(B, 'respond', req.id, 'counter', '3')
+    assert.equal(installed(Cr, 'respond', req.id, 'accept').council.shares[ids.c], 36)
+    // Next hour: passed plan governs the full hour.
+    setClock(T0 + 3600 + 10)
+    const al = installed(A, 'allocation')
+    assert.equal(al.pools.claude.share, 50, JSON.stringify(al))
+    assert.equal(al.pools.claude.source, 'carried')
+    assert.ok(existsSync(join(root, 'data', 'councils', 'claude')), 'transcripts written to data folder')
+
+    // Idempotent mutation replay over raw HTTP.
+    const key = readFileSync(join(root, 'config', 'credentials', `project-${ids.a}.secret`), 'utf8')
+    const tok = JSON.parse(key).value
+    const post = () => fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
+    assert.equal((await post()).data.recorded, true)
+    assert.equal((await post()).data.replayed, true)
+    assert.equal((await fetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
+    assert.equal(installed(A, 'economics').self_reported.rows[0].tokens_per_task, 50)
+    assert.ok(installed(A, 'checkpoint', '--label', 'pause', '--summary', 'halfway').id)
+
+    const un = installed(root, 'uninstall')
+    assert.equal(un.uninstalled, true)
+    assert.ok(!existsSync(join(root, 'app')) && existsSync(join(root, 'data', 'manager.sqlite')) && existsSync(join(root, 'config', 'config.json')))
+  } finally {
+    try { execFileSync(process.execPath, [join(import.meta.dirname, 'mr.mjs'), 'daemon', 'stop'], {env, stdio: 'ignore', timeout: 20000}) } catch {}
+    try { rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 200}) } catch (e) { console.error('cleanup left', root, e.code) }
   }
 })
