@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.15.0 (unreleased)
+
+Schema 9 (migration adds `leg_records` and `leg_inbox`; backs up first).
+
+- 15-minute legislature (`lib/legislature.mjs`, `docs/LEGISLATURE.md`). Sessions every UTC quarter hour: major at :00, mini at :15/:30/:45 (96 per day), plus extraordinary sessions opened at once by a passed escalation motion. Cadence, whole-roster denominators, thresholds (ordinary 1/2 strict; escalation and amendment proposal 2/3; amendment ratification 3/4; both head count and weight) and missed-participation causes are read from `lib/constitution-rules.json`.
+- Roster and owner-policy weights frozen at session open from every pool's eligible roster (keepers never seat). Deliberation T+0..8 min, ballots T+8..13, tally at T+13, decisions effective from the next slot; never retroactive.
+- Structured proposals (type, scope, duration, effective time, implementation, terms, basis, 150-word rationale). Major-only types are refused for mini sessions. Amendments pass a proposal stage and a separately recorded ratification stage at the next major session; ratified amendments stay pending owner approval.
+- Ballots are final (one per representative per item; `E_CONFLICT` on any second ballot). Representatives must name a live non-keeper AI session; enrollment, owner and keeper credentials cannot vote. Attendance = a ballot on every item, or a no-business acknowledgment with a structured capacity assessment. Every absent roster member gets a missed record with a conservatively inferred, labeled cause; `legislature_explain` appends a documented cause without changing attendance.
+- Append-only, hash-chained records: `sha256(prev_hash + canonical JSON)`; SQLite triggers refuse UPDATE and DELETE; `legislature_verify` (owner) checks the chain. Restart catch-up closes overdue sessions with their real close time, records never-opened slots as `not_held` (`scheduling_failure`, no invented roster) and never backdates a ballot.
+- Durable cursor-based notification inbox per project; only major/extraordinary results are published to the shared channel, as counts and outcomes. The daemon adds a timer aligned to legislative boundaries next to its 60-second tick.
+- New ops: `legislature_agenda`, `legislature_propose`, `legislature_ballot`, `legislature_ack`, `legislature_escalate`, `legislature_explain`, `legislature_session`, `legislature_history`, `legislature_attendance`, `legislature_inbox` (MCP), `legislature_verify` (owner only). All non-owner output passes compartment redaction (`redactLegislature`); the compartments leak scan covers them.
+- The hourly council keeps running unchanged and still decides per-pool allocation plans and transfers (`docs/COUNCIL.md`).
+- Not yet integrated: `threshold()` comes from the stand-in `lib/legislature-thresholds.mjs` and constitutional `review()` defaults to a permissive stub until `lib/constitution.mjs` lands (both marked TODO-INTEGRATE). Legislative decisions are advisory records; nothing executes them automatically.
+- Tests: `tests/legislature-unit.test.mjs`, `tests/legislature.test.mjs`; exact schema assertions updated to 9 / 10 migration slots.
+
 ## 0.14.0 - 2026-12-23
 
 Schema 8: migration 7 adds `worker_exceptions`; migration 8 scopes active compute-lease uniqueness to (project, job_key). Both back up first. Anonymous project names widen to 12 hex characters, so existing ones change once.

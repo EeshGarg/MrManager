@@ -7,6 +7,8 @@ import {sandbox, codeOf} from './helpers/sandbox.mjs'
 import {sessionId} from '../lib/legislature.mjs'
 import {mcpTools, OPS} from '../lib/ops.mjs'
 import {PSEUDO} from '../lib/compartments.mjs'
+import {readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync} from 'node:fs'
+import {join} from 'node:path'
 
 const SECRET = 'ZEBRA-CLASSIFIED-RATIONALE'
 const P = (over = {}) => ({type: 'coordination', scope: {level: 'organization'}, duration_s: 900, implementation: {mechanism: 'advisory_record', owner_action_required: false}, rationale: 'stagger the regression runs', ...over})
@@ -209,5 +211,33 @@ test('network interruption: a representative offline over HTTP reconnects, reads
     const s = await b.call('legislature_session', {session: sessionId(S)})
     assert.equal(s.data.status, 'closed'); assert.equal(s.data.attendance.filter(x => x.present).length, 2)
     assert.equal(s.data.items[0].result.outcome, 'passed')
+  } finally { await sb.cleanup() }
+})
+
+test('channel: only major and extraordinary results are published, as sanitized counts and outcomes without ids or text', async () => {
+  const sb = await sandbox({tag: 'mr-legch-', disclosure: 'restricted'})
+  try {
+    const dir = join(sb.root, 'channel')
+    mkdirSync(dir, {recursive: true})
+    const cfgFile = join(sb.root, 'config', 'config.json')
+    writeFileSync(cfgFile, JSON.stringify({...JSON.parse(readFileSync(cfgFile, 'utf8')), channel: {dir}}))
+    const core = sb.core()
+    const a = sb.project(core, 'quokkasecret'), b = sb.project(core, 'chanbeta')
+    const texts = () => existsSync(join(dir, 'mrm')) ? readdirSync(join(dir, 'mrm')).map(f => readFileSync(join(dir, 'mrm', f), 'utf8')).filter(t => /legislature-result/.test(t)) : []
+    const M = sb.T0 + 3600, m = sb.T0 + 900
+    sb.setClock(m - 100); rep(a)('legislature_propose', P({rationale: SECRET, target: sessionId(m)}))
+    sb.setClock(m + 480); core.legislatureTick()
+    for (const p of [a, b]) rep(p)('legislature_ballot', {session: sessionId(m), item: sessionId(m) + '#1', choice: 'yes'})
+    sb.setClock(m + 780); core.legislatureTick()
+    const minis = texts().filter(t => /"kind": ?"mini"/.test(t))
+    sb.setClock(M - 100); rep(a)('legislature_propose', P({type: 'policy', duration_s: 86400, rationale: SECRET}))
+    sb.setClock(M + 480); core.legislatureTick()
+    for (const p of [a, b]) rep(p)('legislature_ballot', {session: sessionId(M), item: sessionId(M) + '#1', choice: 'yes'})
+    sb.setClock(M + 780); core.legislatureTick()
+    const pub = texts()
+    assert.equal(minis.length, 0, 'mini results are not published')
+    const major = pub.find(t => /"kind": ?"major"/.test(t) && /"outcome": ?"passed"/.test(t))
+    assert.ok(major, 'passed major result published: ' + pub.join('\n---\n').slice(0, 2000))
+    for (const s of [a.id, b.id, SECRET, a.dir]) assert.ok(!pub.join('').includes(s), 'published ' + s)
   } finally { await sb.cleanup() }
 })
