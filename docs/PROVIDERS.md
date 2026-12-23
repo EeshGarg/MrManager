@@ -48,7 +48,7 @@ deploy or release).
 - Classification tiers (owner config, `lib/tiers.mjs`): a `strict` project is never assigned to a remote provider (`E_FORBIDDEN`, `tier_strict`). An `elevated` project needs a provider the owner marked `trusted_for_elevated` (default false; `tier_elevated_untrusted`). Both are checked again at dispatch.
 - Assignments belong to the creating project. Other projects get `E_NOT_FOUND`, exactly as for a nonexistent id.
 
-Owner-only (never on MCP): `assignment_review` (verifying/accepted/rejected) and `paid_usage_review`. A project reporting paid usage raises a per-assignment flag that blocks new assignments and dispatch for that project's use of the provider until the owner dismisses or confirms it; confirming suspends the provider for everyone.
+Owner-only (never on MCP): `assignment_review` (verifying/accepted/rejected) and `paid_usage_review`. A project reporting paid usage raises a per-assignment flag that suspends new assignments and dispatch for that provider for every project (one account; refusals never name the reporter) until the owner dismisses or confirms it; confirming suspends the provider for everyone.
 
 Ops: `assignment_create`, `assignment_get`, `assignment_list`, `assignment_update`, `assignment_cancel`, `assignment_manifest`,
 `assignment_ingest_status`.
