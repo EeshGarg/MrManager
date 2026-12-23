@@ -17,6 +17,10 @@ Schema 7 (migration adds `worker_exceptions`; backs up first).
 - Fleet monitor now uses MrLAN's availability instead of its own duplicate schedule table (the `SCHEDULES` export is removed; `scheduleState(name, nowMs, exceptions)`), and shows an excepted worker as scheduled.
 - `mr fleet-monitor`'s op caller now passes arguments.
 - Tests: `tests/schedule-exceptions.test.mjs`; exact schema-version assertions updated to 7 / 8 migration slots.
+- Daemon port fallback. If the configured port (default 48740, 127.0.0.1) cannot be bound (`EACCES`, e.g. a Windows excluded port range, or `EADDRINUSE` held by another program), the daemon tries configured+1..+9, then an OS-assigned port. The live port is written atomically to discovery.json (`api.endpoint`, `daemon.port`, `daemon.fallback`, `daemon.configured_port`) and daemon.json. `status` reports `port`, `configured_port`, `fallback_port`.
+- Single instance is preserved: before using any alternate the daemon probes the configured port, the alternates, and the ports in discovery/daemon.json; if a MrManager daemon answers it exits with code 3. It never takes a port held by a live MrManager daemon.
+- `mr verify`/`mr doctor` add a "daemon port" check and a `notes` entry when running on a fallback port. `mr repair` no longer overwrites discovery while a current daemon is running.
+- `port_fallback: false` in config.json disables the fallback. All clients already resolve the port through discovery first.
 
 ## 0.13.0 - 2026-12-23
 
