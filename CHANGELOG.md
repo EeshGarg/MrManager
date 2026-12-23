@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Gated per-user provisioning executor (`lib/provision.mjs`, `docs/PROVISION.md`). New owner-only ops (never on MCP) `provision_plan_steps` (read-only: the fully pinned step list and its confirm token for one owner-allowlist tool) and `provision_execute` (`dryRun` defaults to true; a real run needs `dryRun:false` and the confirm token of the exact step list). Local Windows target only, under `%LOCALAPPDATA%\Programs\MrmTools`; no elevation, no shell, no free-form command strings. SHA-256 is verified before extraction or running anything; redirects are refused; zip extraction is defensive (no traversal, symlinks, zip64 or encryption). Every step is recorded in the audit log. Remote worker execution is not implemented: the step list is plain data for a future worker-side runner.
+- `mrm-installers/1` entries accept an optional `verify` (`{exe, args}`, the post-install version check). `provision_*` refuses entries without it; `provisioning_plan` itself is unchanged and still `executes: false`.
+
 ## 0.15.0 - 2026-12-23
 
 Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration adds `compute_queue` and `compute_settings`); both back up first.
