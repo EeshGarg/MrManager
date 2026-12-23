@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.4 - 2026-12-23
+
 - Fix: `exec_telemetry` reported 0 remote jobs on real data because worker result files are written by PowerShell with a UTF-8 byte-order mark, which made every file fail to parse and count as no evidence. The mark is now stripped before parsing. Jobs run directly through MrLAN (not the daemon ledger) appear with worker `unknown`.
 
 ## 0.16.3 - 2026-12-23
