@@ -73,3 +73,20 @@ Policy: enforcement may only be activated after observation-mode evidence passes
 1. Append `MIGRATION_SQL_V3` to `MIGRATIONS` in `lib/store.mjs` after the leases migration; bump `SCHEMA_VERSION`.
 2. Daemon maintenance timer: also call `prune(db, {now})`.
 3. Expose `observeReport` read-only (e.g. an owner-auth op or CLI); review it before any enforcement change.
+
+
+## Browser-test scheduling (P0 Windows lockout incident)
+Chromium automation on Windows caused account lockouts, so browser tests are coordinated centrally and **held by default**. Advisory like the rest of this module: nothing launches or kills a browser.
+- Lease field `class`: `'general'` (default) | `'browser'`. Browser leases must declare `browser_reuse` (boolean) and `max_browsers` (1..4); non-browser leases may not carry them (`E_INVALID`).
+- **Global hold.** `browserHold(db)` → `{on, reason, by, t, source:'table'|'default'}`; `setBrowserHold(db, {on, reason, by, now})` (owner op). Stored in `browser_hold` (`MIGRATION_SQL_V4`, seeded ON). If the table/row is missing or unreadable the hold is **ON** (`BROWSER_HOLD_DEFAULT = true`). V4 applied without the hold table's lease columns → `browser_schema_missing`.
+- **Hold ON:** every `class:'browser'` `request` is denied (`reasons:['browser_hold']`, nothing inserted) and `admit({class:'browser'})` returns `{ok:false, reason:'browser_hold'}`, at every priority including P0. A release gate that needs a browser is blocked, never waived; record it as blocked. Turning the hold on does not revoke live leases: `setBrowserHold` returns `live_browser_leases`, and queued browser leases stay queued (not promoted) until the hold is off.
+- **Hold OFF** (checked in this order): undeclared/out-of-range fields → `E_INVALID`; `browser_reuse:false` or `max_browsers>1` → denied `fresh_profile_per_test_disallowed` unless `policy.allow_fresh_profiles` is true (default false); more than `policy.max_browser_leases` (default 1) live browser leases machine-wide → queued with reason `browser_concurrency`, promoted by priority then FIFO on release/expiry. A queued browser lease never blocks general work, and no yield is requested for a browser-slot wait.
+- Observations record `class` (`observations.class`, V4) for requests and admits.
+- Ops: `lease_request` / `lease_admit` gain `class`; `lease_request` also `browser_reuse`, `max_browsers`. New `browser_hold` (auth any, read-only) and `browser_hold_set` (auth owner, mutation; input `{on, reason}`).
+- Policy: `createHandlers({db, now, hw, policy:{max_browser_leases, allow_fresh_profiles}})`.
+
+### Browser wiring (coordinator)
+1. Append `MIGRATION_SQL_V4` to `MIGRATIONS` in `lib/store.mjs` after V3 (it ALTERs `leases` and `observations`); bump `SCHEMA_VERSION`. Until then the hold is ON by default.
+2. Merge `OPS_FRAGMENT` (now incl. `browser_hold`, `browser_hold_set`) into the ops table and `createHandlers(...)` into the dispatcher (`browser_hold_set` handler uses `ctx.project || 'owner'` as `by`).
+3. Browser launchers must call `lease_request {class:'browser', browser_reuse:true, max_browsers:1}` (or `lease_admit {class:'browser'}`) and not start a browser unless granted/ok; release the lease when done.
+4. Lifting the hold (`browser_hold_set {on:false}`) is an owner decision after remediation is verified in a disposable environment.
