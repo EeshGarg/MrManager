@@ -1,10 +1,10 @@
 # Changelog
 
-<<<<<<< HEAD
 ## 0.15.0 (unreleased)
 
-Schema 9 (migration adds `leg_records` and `leg_inbox`; backs up first).
+Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration adds `compute_queue` and `compute_settings`); both back up first.
 
+- Automatic dispatch (default off): deterministic compute scheduler on the daemon tick (`lib/computesched.mjs`). New ops `compute_enqueue`, `compute_queue_list`, `compute_cancel` (project) and owner-only `compute_autodispatch` (never on MCP); new per-project MrLAN flag `auto_dispatch` and `mrlan.autodispatch_max`. Honors the project classification tier (strict is never dispatched; elevated only with `elevated_auto` and only to `trusted_ip` workers) and the 90% RAM rule (reserve max(2 GiB, 10% of RAM) on this machine and on the worker). Dispatches via the `mr fleet-run` path to available workers with known memory, one job in flight per worker, bounded kinds only on window-scheduled workers, 2 GiB free-memory reserve checked on this machine too; transient failures re-queue with backoff, a genuine test failure enqueues one deduplicated diagnosis work item, closing windows re-queue to an always-on worker. `fleetrun` now honors dated exceptions and the ledger median for the stop margin. See docs/MRLAN.md, Automatic dispatch.
 - Memory reserve is now the larger of 2 GiB or 10% of a machine's measured RAM (at most 90% in use) for local leases, MrLAN worker admission and `mr fleet-run`. Never lower than before.
 - Constitution 1.0.0 (owner approved 2026-12-23). `docs/CONSTITUTION.md`: the Usha Corporation Constitution (19 articles: authority order, member rights, representation, voting, mini/major/extraordinary sessions, resources, separation of powers, review, amendment, confidentiality tiers, owner-reserved authority, emergencies, audit, ratification status) with an Interpretation notes appendix on how each borrowed U.S. principle is adapted and what does not apply. `docs/constitution/US-CONSTITUTION.md`: verbatim U.S. Constitution and all 27 amendments from the National Archives transcriptions (sources and retrieval date recorded). New `lib/constitution.mjs`: `RULES`, `threshold(kind, {headcountRoster, weightRoster, yesHeads, yesWeight})` with exact BigInt rational math against the entire eligible roster, `review(decision, context)` against the immutable list and owner-reserved authority, and `sessionAt(ms)`. Tests: `tests/constitution.test.mjs` (exact boundaries, brute-force cross-check to roster 100, review violations, cadence, and a docs/rules divergence check).
 - Owner-directed classification tiers (`strict` / `elevated` / `standard`), configured only in the owner's local config as `classification_tiers` (project-id prefixes or repo-basename globs; no project names in the repository). Enforced: strict is always restricted (public refused even for the owner), excluded from org-shared knowledge, limited to the `priority`/`blocked_on` council basis fields, never dispatched remotely and floored to workqueue class L4; elevated needs an audited `override_tier` for public disclosure, remote dispatch only to `trusted_ip` workers (never automatic without `elevated_auto`) and floors to L3. Standard is unchanged.
@@ -19,13 +19,6 @@ Schema 9 (migration adds `leg_records` and `leg_inbox`; backs up first).
 - The hourly council keeps running unchanged and still decides per-pool allocation plans and transfers (`docs/COUNCIL.md`).
 - Thresholds and constitutional review come from `lib/constitution.mjs` (`threshold`, `review`); decisions are mapped onto constitution decision kinds and a ratification counts as having a recorded proposal stage only when its stage-1 item passed. Legislative decisions are advisory records; nothing executes them automatically.
 - Tests: `tests/legislature-unit.test.mjs`, `tests/legislature.test.mjs`; exact schema assertions updated to 9 / 10 migration slots.
-=======
-## Unreleased
-
-Schema 9 (migration 9 adds `compute_queue` and `compute_settings`; backs up first).
-
-- Automatic dispatch (default off): deterministic compute scheduler on the daemon tick (`lib/computesched.mjs`). New ops `compute_enqueue`, `compute_queue_list`, `compute_cancel` (project) and owner-only `compute_autodispatch` (never on MCP); new per-project MrLAN flag `auto_dispatch` and `mrlan.autodispatch_max`. Dispatches via the `mr fleet-run` path to available workers with known memory, one job in flight per worker, bounded kinds only on window-scheduled workers, 2 GiB free-memory reserve checked on this machine too; transient failures re-queue with backoff, a genuine test failure enqueues one deduplicated diagnosis work item, closing windows re-queue to an always-on worker. `fleetrun` now honors dated exceptions and the ledger median for the stop margin. See docs/MRLAN.md, Automatic dispatch.
->>>>>>> 5332bfc (Add deterministic compute scheduler (automatic dispatch, default off))
 
 ## 0.14.0 - 2026-12-23
 
