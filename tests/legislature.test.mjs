@@ -268,3 +268,23 @@ test('constitution 4.2 with real enrollment: a repository enrolled after open bu
     assert.equal(w.sb.ownerCall(w.core, 'legislature_verify').ok, true)
   } finally { await w.sb.cleanup() }
 })
+test('missed-participation cause: a keeper-only or off-roster refusal is not an authentication failure; an unknown session is', async () => {
+  const w = await world()
+  try {
+    const [a, b, c, d, e] = w.ps
+    const {item} = rep(a)('legislature_propose', P())
+    w.sb.setClock(w.S + 1)
+    const sid = sessionId(w.S)
+    e.call('register', {root: e.dir, worktree: e.dir, provider: 'claude', session: 'keeper-e', client: 'keeper'})
+    w.sb.setClock(w.S + 480)
+    assert.equal(e.code('legislature_ballot', {rep_session: 'keeper-e', session: sid, item, choice: 'yes'}), 'E_FORBIDDEN')   // keeper refusal only
+    for (const p of [a, b, c, d]) rep(p)('legislature_ballot', {session: sid, item, choice: 'yes'})
+    w.sb.setClock(w.S + 780)
+    a.call('legislature_session', {session: sid})
+    const missed = rows(w.core, 'missed').filter(m => m.session === sid)
+    assert.deepEqual(missed.map(m => m.actor), [e.id])
+    assert.notEqual(missed[0].body.cause, 'authentication_failure')
+    const detail = w.core.db.prepare("SELECT detail FROM audit WHERE actor=? AND op='legislature_ballot.error'").all(e.id).map(r => r.detail)
+    assert.ok(detail.length && detail.every(x => !x.includes('credential')))
+  } finally { await w.sb.cleanup() }
+})

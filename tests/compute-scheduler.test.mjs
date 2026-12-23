@@ -368,3 +368,12 @@ test('classification tiers: strict is never dispatched; elevated only with eleva
   w = world({workers: {bessie: 40000}, tiers: {alpha: 'standard'}}); w.on(); w.enq('alpha')
   assert.equal((await w.go()).dispatched.length, 1)
 })
+
+test('diagnosis work item honors the classification tier floor (strict L4, elevated L3), never lowered', async () => {
+  const w = world({workers: {bessie: 40000}, tiers: {alpha: 'strict', beta: 'elevated'}}); w.on()
+  w.runBehavior = () => ({code: 1, stdout: FAIL_OUT, stderr: ''})
+  w.enq('alpha'); w.enq('beta'); w.enq('optout')
+  await w.go(); await w.go(); await w.go()
+  const cls = Object.fromEntries(w.diag().map(r => [r.project, r.classification]))
+  assert.equal(cls.alpha, 'L4'); assert.equal(cls.beta, 'L3'); assert.equal(cls.optout, 'L1')
+})

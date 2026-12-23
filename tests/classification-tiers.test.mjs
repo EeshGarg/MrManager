@@ -207,3 +207,13 @@ test('non-owners never observe tiers: owner-only op, no tier field, leak scan ov
     assert.equal(code(() => w.std.call('council_metadata_policy', {project: w.strict.id, fields: ['priority']})), 'E_NOT_FOUND')
   } finally { await w.sb.cleanup() }
 })
+
+test('workqueue: no op can write or lower a classification below the floor (work_update ignores/refuses classification; enqueue applies floor in the library)', async () => {
+  const w = await world()
+  try {
+    const it = w.strict.call('work_enqueue', {repo_ref: 'r', objective: 'o', required_capability: 'deterministic', priority: 2, classification: 'L0'}).item
+    assert.equal(it.classification, 'L4')
+    assert.ok(w.strict.code('work_update', {id: it.id, classification: 'L0'}), 'classification is not an updatable field')
+    assert.equal(w.strict.call('work_list', {}).items.find(x => x.id === it.id).classification, 'L4')
+  } finally { await w.sb.cleanup() }
+})
