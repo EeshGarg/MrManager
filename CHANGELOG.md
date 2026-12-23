@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.1 - 2026-12-22
+
+Security and reliability fixes from an independent review.
+- The `shutdown` operation was declared but had no handler, so every stop fell back to a hard kill after 10 s. Daemons now stop gracefully.
+- An enrollment token can no longer rotate an existing project key; doing so allowed any local holder to take over a project. Rotation now needs the owner: `mr approve <project> --rotate`. Concurrent first starts get `KEY_EXISTS` and pick up the key the other session wrote.
+- Idempotency keys are bound to the operation and its arguments, and are recorded in the same transaction as the mutation.
+- Backups use `VACUUM INTO`, which includes committed WAL content, so rollback cannot lose recent writes. A failed rollback now restarts the daemon.
+- Register accepts only absolute local drive paths; UNC and relative paths are rejected.
+- The daemon binds its port before touching state, so a losing second instance writes nothing.
+- MCP keeps a heartbeat running while pending, so approval takes effect without agent action. It re-registers on E_AUTH and E_NOT_REGISTERED, rejects non-object arguments, and sanitizes idempotency keys.
+- Each project may open at most 20 transfer requests per hour. The roster is capped at the 100 most recently active projects. `report` checks pool membership. Uninstall refuses to run when data or configuration overlaps the application folder.
+
 ## 0.7.0 - 2026-12-22
 
 Canonical installation, startup, registration and onboarding. Still advisory: nothing is enforced.
