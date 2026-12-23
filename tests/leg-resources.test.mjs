@@ -138,6 +138,10 @@ test('routine requests are recorded without a ballot; legislative ones only via 
     // keeper and unknown sessions cannot file; a strict project's remote worker allocation is refused outright
     assert.equal(w.std.code('resource_request', {kind: 'policy_change', rep_session: 'never-registered', rationale: 'x'}), 'E_FORBIDDEN')
     assert.equal(w.strict.code('resource_request', {kind: 'worker_allocation', amount: 1}), 'E_INVALID')   // same refusal as an incomplete legislative request: the tier is not revealed
+    // enforcement is internal, not just a missing-field artifact: a complete request from a strict project is still refused and files nothing
+    const before = rows(w.core, 'proposal').length + rows(w.core, 'resource_routine').length
+    assert.equal(w.strict.code('resource_request', {kind: 'worker_allocation', amount: 1, rep_session: w.strict.reg.session, rationale: 'need one remote worker'}), 'E_INVALID')
+    assert.equal(rows(w.core, 'proposal').length + rows(w.core, 'resource_routine').length, before, 'a strict worker allocation files no proposal or routine record')
     assert.equal(w.elev.call('resource_request', {kind: 'worker_allocation', amount: 1}).class, 'routine')
     // owner and enrollment tokens are not representatives
     assert.equal(codeOf(() => w.core.handle(w.sb.owner, 'resource_request', {kind: 'concurrency_lower'})), 'E_NOT_REGISTERED')
