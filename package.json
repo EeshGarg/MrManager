@@ -1,6 +1,6 @@
 {
   "name": "mrmanager",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Mr. Manager: deterministic local multi-project AI resource coordination (advisory)",
   "type": "module",
   "private": true,

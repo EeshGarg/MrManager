@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Mr. Manager CLI: `mr <command>`. Every operation goes through the daemon's versioned API.
-import {resolve} from 'node:path'
+import {resolve, join} from 'node:path'
 import {resolvePaths, VERSION, PROTOCOL} from './lib/paths.mjs'
 import {OPS, mcpTools} from './lib/ops.mjs'
 import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping} from './lib/client.mjs'
@@ -38,10 +38,45 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr channel [--addressed] [--limit N]
   mr hardware | staffing [--level 1|3|4] [--active development=4,testing=2] [--queue development=10]
   mr economics | knowledge | checkpoint --label L --summary S [--next N] | checkpoints
+  mr forecast | selfeval | utilization [--pool claude|codex]     mr reconcile | keepers
+  mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
+  mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
+  mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
+  mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
   mr projects | approve <project> [--weight N --floor N] | deny <project>     (owner only)
   mr <operation> '<json>'                      mr tools`
+
+// Enrollment keeper: deterministic timers only, one per repository, never a model call (docs/KEEPER.md).
+async function keeperCommand(sub) {
+  const K = await import('./lib/keeper.mjs')
+  const lockDir = join(paths.state, 'keepers')
+  if (sub === 'status') return print(K.status(lockDir))
+  const {discoverProject} = await import('./lib/identity.mjs')
+  const id = discoverProject(root)
+  if (sub === 'autostart') {
+    const entry = K.autostartEntry(id.root, {app: paths.current, node: `"${process.execPath}"`})
+    if (!flags.apply) return print({...entry, applied: false, note: 'dry run: add --apply to write this HKCU Run entry'})
+    if (process.platform !== 'win32') return print({...entry, applied: false, note: 'autostart entries are written on Windows only'})
+    const {execFileSync} = await import('node:child_process')
+    const query = () => { try { return execFileSync('reg.exe', ['query', entry.key, '/v', entry.name], {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).match(/REG_SZ\s+(.*)/)?.[1]?.trim() ?? null } catch { return null } }
+    if (query() === entry.command) return print({...entry, applied: false, unchanged: true})
+    execFileSync('reg.exe', ['add', entry.key, '/v', entry.name, '/t', 'REG_SZ', '/d', entry.command, '/f'], {windowsHide: true, stdio: 'ignore'})
+    return print({...entry, applied: true})
+  }
+  if (sub === 'run') {
+    const ac = new AbortController()
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => ac.abort())
+    const project = {id: id.id, root: id.root, worktree: id.worktree}
+    const r = await K.run({lockDir, project, client: K.defaultClient(paths, project), signal: ac.signal,
+      legacy: () => K.detectLegacyKeepers(id.root, {projectId: id.id})})
+    print(r)
+    if (!r.started) process.exitCode = 4
+    return
+  }
+  throw Object.assign(new Error('usage: mr keeper run|status|autostart [--root DIR] [--apply]'), {code: 'E_INVALID'})
+}
 
 async function main() {
   if (cmd === 'help' || flags.help) return console.log(HELP)
@@ -55,6 +90,8 @@ async function main() {
     if (sub === 'restart') { await stopDaemon(paths); return print(await startDaemon(paths)) }
     return print({running: !!(await ping(paths)), version: (await ping(paths))?.version ?? null})
   }
+  if (cmd === 'blockers') return print(await op('work_blockers'))
+  if (cmd === 'keeper') return keeperCommand(rest[0] ?? 'status')
   if (['install', 'upgrade', 'uninstall', 'rollback', 'verify', 'repair', 'doctor', 'migrate'].includes(cmd)) {
     const I = await import('./lib/installer.mjs')
     if (cmd === 'install' || cmd === 'upgrade') return print(await I.install(paths, {source: flags.from ? resolve(flags.from) : I.SOURCE, start: !flags['no-start'], autostart: !flags['no-autostart']}))
@@ -105,7 +142,7 @@ async function main() {
   if (cmd === 'request' && rest[0]) return print(await op('request', {epoch: await epoch(), from: rest[0], points: int(rest[1], 'points'), ...(flags.note ? {note: String(flags.note)} : {})}))
   if (cmd === 'respond' && rest[0] && rest[1]) return print(await op('respond', {epoch: await epoch(), id: rest[0], action: rest[1].toUpperCase(), ...(rest[2] ? {points: int(rest[2], 'points')} : {})}))
   if (cmd === 'cancel' && rest[0]) return print(await op('cancel', {epoch: await epoch(), id: rest[0]}))
-  if (cmd === 'report' && flags.event) return print(await op('report', {event: String(flags.event), tokens: int(flags.tokens ?? 0, 'tokens'), tasks: int(flags.tasks ?? 0, 'tasks'), ...(flags.kind ? {kind: flags.kind} : {})}))
+  if (cmd === 'report' && flags.event) return print(await op('report', {event: String(flags.event), ...(flags.tokens !== undefined ? {tokens: int(flags.tokens, 'tokens')} : {}), ...(flags.tasks !== undefined ? {tasks: int(flags.tasks, 'tasks')} : {}), ...(flags.kind ? {kind: flags.kind} : {})}))
   if (cmd === 'error' && flags.event) return print(await op('error', {event: String(flags.event), code: String(flags.code)}))
   if (cmd === 'checkpoint' && flags.label) return print(await op('checkpoint', {label: String(flags.label), summary: String(flags.summary ?? ''), ...(flags.next ? {next: String(flags.next)} : {})}))
   if (cmd === 'approve' && rest[0]) return print(await op('approve', {project: rest[0], ...(flags.weight ? {weight: int(flags.weight, 'weight')} : {}), ...(flags.floor ? {floor: int(flags.floor, 'floor')} : {})}))

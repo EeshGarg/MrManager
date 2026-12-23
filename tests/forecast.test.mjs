@@ -122,7 +122,9 @@ test('controller: cooldown after a change', () => {
   let s = null
   for (let i = 0; i < 3; i++) s = controller(s, inp(i * 60), P).next_state
   assert.equal(s.last_action, 'scale_up')
-  for (let i = 3; i < 8; i++) { const r = controller(s, inp(i * 60), P); s = r.next_state; assert.equal(r.action, 'hold'); assert.ok(r.reasons.includes('cooldown')) }
+  let cooled = false
+  for (let i = 3; i < 8; i++) { const r = controller(s, inp(i * 60), P); s = r.next_state; assert.equal(r.action, 'hold'); cooled ||= r.reasons.includes('cooldown') }
+  assert.ok(cooled) // once hysteresis is satisfied again, the cooldown is what holds
   const r = controller(s, inp(120 + 700), P)
   assert.equal(r.action, 'scale_up')
 })
@@ -213,4 +215,28 @@ test('determinism and capability matrix honesty', () => {
   assert.equal(m.promotional_credits, 'no-telemetry')
   assert.equal(m.remote_hardware, 'advisory')
   assert.equal(capabilityMatrix({modelAllowances: true}).find(c => c.id === 'model_specific_allowances').status, 'operational')
+})
+
+test('selfEvaluation: free text is allow-listed, estimates are not labelled measured, missing hardware is unknown', () => {
+  const est = {...below, state: 'measured', projected_at_reset: {value: 55, state: 'estimated'}, trajectory_state: 'estimated'}
+  const ev = selfEvaluation({pool: 'p', now: NOW, forecasts: {five_hour: est},
+    productivity: {configs: {a: {model: 'evil@host.example.com', role: '10.0.0.1', samples: 1, tasks_per_point: 1}, b: {model: 'm', role: 'r', samples: 1}, c: {model: 'm2', role: 'r', samples: 0, tasks_per_point: null}}},
+    hardware: {bottlenecks: ['cpu_high', 'C:\\Users\\x\\y']}})
+  assert.match(ev.markdown, /projected 55\.0% \(estimated\)/)
+  assert.ok(!/undefined/.test(ev.markdown))
+  assert.ok(!/example\.com|10\.0\.0\.1|Users/.test(ev.markdown + JSON.stringify(ev.report)))
+  assert.ok(ev.report.hardware_bottlenecks.includes('[redacted]'))
+  assert.ok(!ev.report.model_efficiency.some(e => e.model === 'm'), 'missing tasks_per_point excluded')
+  const none = selfEvaluation({pool: 'p', now: NOW, forecasts: {five_hour: below}})
+  assert.match(none.markdown, /hardware telemetry unavailable/)
+  assert.ok(none.report.idle.causes.includes('hardware_unknown'))
+  assert.ok(!/- none\n/.test(none.markdown.split('## Hardware bottlenecks')[1].split('##')[0]))
+  const ok = selfEvaluation({pool: 'p', now: NOW, forecasts: {five_hour: below}, hardware: {cpu_load: 0.1}})
+  assert.ok(!ok.report.idle.causes.includes('hardware_unknown'))
+})
+
+test('selfEvaluation: markdown is null when the sanitizer rejects (oversize)', () => {
+  const acc = Object.fromEntries(Array.from({length: 2000}, (_, i) => ['k' + 'x'.repeat(30) + i, {count: 1, mae: 1, bias: 1}]))
+  const ev = selfEvaluation({pool: 'p', now: NOW, forecasts: {five_hour: below}, accuracy: acc})
+  assert.equal(ev.sanitizer.ok, false); assert.equal(ev.markdown, null)
 })

@@ -10,13 +10,13 @@ const T0 = H0 * H, NOW = T0 + 2 * H - 1 // end of hour H0+1
 
 function mk() {
   const db = new DatabaseSync(':memory:')
-  db.exec(MIGRATIONS[1])
+  db.exec(MIGRATIONS[1]); db.exec(MIGRATIONS[2])
   db.prepare("INSERT INTO memberships VALUES('p1','claude',0)").run()
   return db
 }
 const ev = (db, id, t, kind, tasks, pool = 'claude') => db.prepare('INSERT INTO events(project,id,t,pool,kind,tasks) VALUES(?,?,?,?,?,?)').run('p1', id, t, pool, kind, tasks)
 const tel = (db, captured, used, resets = 1) => db.prepare("INSERT INTO telemetry VALUES('claude','five_hour',?,?,?)").run(used, captured, resets)
-const sess = (db, id, started, seen, ended = null) => db.prepare("INSERT INTO sessions VALUES('p1',?,'claude','w','c',?,?,?)").run(id, started, seen, ended)
+const sess = (db, id, started, seen, ended = null, kind = null) => db.prepare("INSERT INTO sessions VALUES('p1',?,'claude','w','c',?,?,?,?)").run(id, started, seen, ended, kind)
 
 test('weights: verified 1, work half, rework negative', () => {
   assert.deepEqual(WEIGHTS, {verified: 1, work: 0.5, rework: -1})
@@ -93,4 +93,16 @@ test('samples feed staffing.productivity() and admit()', () => {
     telemetry: {windows: {five_hour: {used: 10, reset: Math.floor(Date.parse('2026-12-23T03:00:00Z') / 1000), at: 0, pointsPerHour: 2},
       seven_day: {used: 10, reset: Math.floor(Date.parse('2026-12-28T00:00:00Z') / 1000), at: 0, pointsPerHour: 0.5}}}})
   assert.ok(r.per_role.development)
+})
+
+test('keeper sessions are never counted as workers', () => {
+  const db = mk()
+  ev(db, 'a', T0 + 10, 'verified', 2)
+  tel(db, T0 + 1, 10); tel(db, T0 + 3000, 14)
+  sess(db, 'keeper-p1', T0, T0 + 3000, null, 'keeper')
+  const only = buildSamples(db, {pool: 'claude', now: NOW, hours: 2})
+  assert.ok(only.every(s => !s.workers), 'keeper-only hour has no workers')
+  sess(db, 's1', T0, T0 + 100)
+  const [s] = buildSamples(db, {pool: 'claude', now: NOW, hours: 2})
+  assert.equal(s.workers, 1)
 })

@@ -1,4 +1,4 @@
-# Mr. Manager 0.7.0 (Usha Corporation of America)
+# Mr. Manager 0.10.0 (Usha Corporation of America)
 
 Local, deterministic, multi-project coordination of AI subscription capacity: provider telemetry, project registration,
 an hourly "Shimmy" council with dual-majority voting, and voluntary transfers between projects. **Advisory mode:** the
@@ -88,3 +88,15 @@ from malicious local code. Do not expose the port.
 Not yet built: enforcement, leases, autonomous debate, provider failover and Mrs. Knowledge sync. The roadmap is
 0.8 (telemetry hardening), 0.9 (council at scale), 0.10 (leases and validated enforcement), 0.11 (economics) and
 1.0. See [CHANGELOG.md](CHANGELOG.md) and [UPSTREAM.md](UPSTREAM.md).
+
+## 0.10.0 additions (all advisory unless stated)
+
+- **Keepers.** `mr keeper run --root <repo>` keeps one repository enrolled with deterministic 60 s heartbeats (`kind: keeper`).
+  `mr keeper status` lists them; `mr keeper autostart --root <repo>` prints the HKCU Run entry and writes it only with `--apply`.
+  Install and upgrade never add keepers. A keeper proves the service is reachable, never an AI session: it cannot seat a
+  project, carry weight, hold a lease or receive compute. See [docs/KEEPER.md](docs/KEEPER.md).
+- **Reconciliation.** `mr reconcile` separates registered / keeper_reachable / ai_session_active / workload_executing and lists discrepancies.
+- **Forecasting and utilization.** `mr forecast`, `mr selfeval`, `mr utilization` (read-only; unknown telemetry is never zero; no spending or reset redemption).
+- **Leases.** `lease_request|renew|release|list|admit`: advisory reservations of local CPU, memory and disk. Enforcement is off.
+- **Work queue and briefing.** `work_*` operations and `mr blockers`; `mr briefing` renders the operational report (the daemon publishes it at 08:00 America/Detroit when a channel directory is configured).
+- **MrLAN** (`compute_*`) is disabled by default and never dispatches anything. See [docs/MRLAN.md](docs/MRLAN.md).

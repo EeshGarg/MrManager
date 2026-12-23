@@ -359,9 +359,9 @@ test('cleanup plan lists only owned, in-tree, past-retention artifacts; ack prev
   assert.equal(M.cleanupPlan(db, cfg, T + 99).filter(p => p.kind === 'lease').length, 0, 'inside retention')
   const plan = M.cleanupPlan(db, cfg, T + 100)
   const paths = plan.map(p => p.path).sort()
-  assert.deepEqual(paths, ['X:\\work\\builds\\lease-1', 'X:\\work\\snapshots\\snap-1', 'Y:\\work\\archives\\lease-2'].sort())
-  assert.ok(plan.every(p => p.path.startsWith('X:\\work\\') || p.path.startsWith('Y:\\work\\')))
-  assert.ok(!plan.some(p => p.path.includes('..') || /^C:/i.test(p.path)))
+  assert.deepEqual(paths, ['archives/lease-2', 'builds/lease-1', 'snapshots/snap-1'])
+  assert.deepEqual(plan.map(p => p.volume).sort(), ['H', 'N', 'N'], 'volume id returned, relative path only')
+  assert.ok(plan.every(p => !/^[A-Za-z]:|^[\\/]/.test(p.path) && !p.path.includes('..')), 'no absolute host paths')
   assert.equal(M.cleanupPlan(db, cfg, T + 100, 'beta').length, 0, 'scoped to the project')
   const h = M.createHandlers({db, cfg, now: () => T + 100, statfs})
   assert.equal(h.compute_cleanup({project: 'alpha'}, {}).plan.length, 3)
@@ -378,4 +378,26 @@ test('compute_storage reports per-volume telemetry, floors and admissible space 
   assert.deepEqual([n.free_mb, n.min_free_mb, n.admissible_mb], [204800, 25600, 179200])
   assert.equal(JSON.stringify(r).includes('X:'), false); assert.deepEqual(r.never_used, ['C'])
   assert.equal(M.OPS_FRAGMENT.compute_storage.mutation, undefined)
+})
+
+test('held snapshots on a volume reduce its admissible space', async () => {
+  const cfg = vcfg(), {db} = await vready(cfg, vst({Volumes: [{Id: 'N', FreeGiB: 25.5}, {Id: 'H', FreeGiB: 10.25}]}))
+  const nAdm = () => M.listWorkers(db, cfg, T)[0].volumes.find(x => x.id === 'N').admissible_mb
+  assert.equal(nAdm(), 512)
+  assert.equal(M.createSnapshot(db, {project: 'alpha', classification: 'L1', bytes: 300 * 1048576, worker: 'big', now: T, cfg, statfs}).ok, true)
+  assert.equal(nAdm(), 212)
+  assert.equal(lease(db, cfg, 'a', 'compile', {disk_mb: 300}).reason, 'volume_floor')
+})
+
+test('acquireLease rejects an expired snapshot', async () => {
+  const cfg = mkcfg({snapshot_ttl_s: 100}), {db} = await ready(cfg)
+  const s = M.createSnapshot(db, {project: 'alpha', classification: 'L1', bytes: 1048576, worker: 'big', now: T, cfg, statfs})
+  assert.equal(M.acquireLease(db, base({cfg, snapshot_id: s.snapshot.id, now: T + 100})).reason, 'snapshot_expired')
+  assert.equal(M.acquireLease(db, base({cfg, snapshot_id: s.snapshot.id, now: T + 99})).ok, true)
+})
+
+test('capacity is conservative: leased resources are subtracted from probed availability (may double count)', () => {
+  const c = M.normalizeConfig(mkcfg({}, {max_jobs: 5})), w = {name: 'big', reachable: true, last_seen: T, cpu_visible: 48, mem_available: 40000, cpu_load: 0, disk_free: 60000}
+  const free = M.capacity(w, c, {n: 0, cpus: 0, mem: 0}, T), held = M.capacity(w, c, {n: 1, cpus: 4, mem: 4096}, T)
+  assert.equal(held.cpus, free.cpus - 4); assert.equal(held.mem_mb, free.mem_mb - 4096)
 })

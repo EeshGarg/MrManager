@@ -497,10 +497,11 @@ sbTest('agent failure: a silent project leaves the roster before the first propo
   sb.hour(0)
   const ps = sb.fleet(core, 4)
   assert.equal(Object.keys(ps[0].call('council').roster).length, 4)
-  for (let t = 70; t <= 700; t += 60) {              // three agents heartbeat every minute; the fourth died after registering
+  for (let t = 70; t <= 1300; t += 60) {             // three agents heartbeat every minute; the fourth died after registering (sessions are ended after 4 x ttl of silence)
     sb.hour(0, t)
     for (const p of ps.slice(0, 3)) p.call('heartbeat', {session: p.reg.session})
   }
+  core.tick()                                         // maintenance ends sessions silent for 4 x the 300 s ttl
   const roster = ps[0].call('council').roster
   assert.deepEqual(Object.keys(roster).sort(), ps.slice(0, 3).map(p => p.id).sort(), 'dead project dropped while the roster is open')
   assert.equal(sb.ownerCall(core, 'projects').projects.find(p => p.id === ps[3].id).active, 0, 'its session expired')

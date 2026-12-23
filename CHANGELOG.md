@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.10.0 - 2026-12-22
+
+Schema 2 (migration backs up the database first; v1 data preserved, covered by a test).
+
+Enforced (deterministic behaviour of the daemon):
+- Session kinds: `sessions.kind` (NULL = AI, `keeper`). Keeper registrations/heartbeats (client `keeper`, session `keeper-*`, or `kind:'keeper'`) never bump `last_active`, never seat a project, give no weight, and are excluded from `projects`, `health` and `diagnostics` active counts. Existing keeper rows are tagged by the migration.
+- `last_active` is marked only for validated non-keeper calls and is rolled back if the call fails, so failed calls no longer keep a project eligible (the mark is provisional so the call itself still sees the caller seated).
+- Heartbeat revives a session that exists and was not ended, however long ago it was seen. Session ttl is 300 s; `tick` ends sessions silent for 4 x ttl.
+- Council roster = approved AND (fresh non-keeper session OR AI activity inside the eligibility window).
+- Failed project calls are audited as `<op>.error` with the error code only.
+- `lease_request` and `compute_lease` are refused (`E_FORBIDDEN`/`E_CONFLICT`) for keeper sessions or projects with no AI activity.
+- Tests changed on purpose: the enrollment restart and silent-agent tests now expect a session to be revived until 4 x ttl and ended after; the version assertion is 0.10.0. The `(2b)` discovery-port test is no longer marked todo and passes.
+
+Advisory (recommendations only, nothing is enforced, spent or redeemed):
+- Read-only ops `forecast`, `selfeval`, `utilization` (plan state advances once per 60 s tick, persisted in `daemon-state.json`; promo targets from `utilization.promo`, redemption is never automatic), `reconcile` (council counts come only from recorded council state; none recorded = unavailable), `keepers`, `briefing`.
+- Local execution leases (`lease_*`, enforcement off), persistent work queue (`work_*`, `mr blockers`).
+- Daemon tick (60 s, no model calls): lease expiry/promotion, forecast recording (at most every 5 min per pool and window) and settlement, utilization plan. With `channel.dir` configured: lease notifications, an hourly sanitized self-evaluation and health report, the 08:00 America/Detroit briefing and promo reminders (state in `schedule.json`). `planned_manual_reset` is a notice only.
+- Enrollment keeper CLI: `mr keeper run|status|autostart [--apply]`.
+
+Experimental / disabled by default: MrLAN compute pool (`compute_*`, `mrlan.enabled` false, never dispatches).
+
+Not implemented: enforcement of leases or allocations, automatic remote dispatch, automatic reset redemption or paid spending, automatic knowledge contribution.
 ## 0.9.1 - 2026-12-22
 
 - Fix: `report` and `error` rejected `<role>.<model>.` event ids, so every live productivity report failed with E_INVALID. Dots are now allowed.
