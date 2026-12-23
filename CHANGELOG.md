@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.12.0 - 2026-12-23
+
+Schema 4 (browser hold; migration backs up first).
+
+P0 incident response (Windows account lockouts from automated Chromium):
+- Browser hold (enforced inside MrManager's own admission): `class: "browser"` lease requests and `lease_admit` are denied with `browser_hold` at every priority, including P0, while the hold is on. The hold is ON after migration, and if its table is missing it is treated as ON. Only the owner can lift it (`browser_hold_set`). Launchers that do not call MrManager are not blocked by it; the channel suspension notice covers them.
+- When the hold is off: one browser lease machine-wide; requests must declare browser reuse and at most one browser, so fresh profile per test is refused.
+- Authentication watch (`auth_watch`, `auth_watch_reset` owner-only): a circuit breaker that trips on correlated failed logons or lockouts from automated Chromium, or, when the Security log is unreadable (non-elevated), on a high Playwright browser launch rate. A trip sets the browser hold and posts a notice. It never closes by itself; reset needs the cooldown plus the owner. Its state survives restarts. It never reports "no failures" when the log cannot be read.
+- docs/BROWSER-TESTING.md and docs/AUTHWATCH.md: incident policy, preferred launch pattern, isolated environments, resume procedure.
+
+Knowledge authorization (owner doctrine):
+- Each project is `public` or `restricted` (default restricted; owner sets it with `project_disclosure` or `approve --disclosure`). Non-owner callers see restricted projects only as stable pseudonyms (`member-xxxxxxxx`), in every op and in posts to the shared channel. Restricted authors' council text is withheld from others.
+- Responding to or cancelling a transfer request you are not party to returns E_NOT_FOUND, the same as a missing one.
+- `knowledge` returns the caller's own rows plus approved organization-shared contributions (`knowledge_publish`, owner `org_approve`, `knowledge_revoke`; expiring and audited).
+- MrManager holds no credential for any other service's knowledge, and the owner token is not a knowledge clearance.
+- A test scans every non-owner op over real HTTP for restricted identities.
+
 ## 0.11.1 - 2026-12-23
 
 - Fix: the HTTP router accepted only letters in op names, so every op with an underscore (`lease_*`, `work_*`, `compute_*`, `lease_observations`) returned 404 over HTTP and MCP since 0.10.0. Handler-level tests passed, which hid it. A new test calls every registered op over real HTTP.
