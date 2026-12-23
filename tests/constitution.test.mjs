@@ -10,7 +10,7 @@ const T = (kind, R, yes, W = R, yw = yes) => threshold(kind, {headcountRoster: R
 const minPass = (kind, R) => { for (let y = 0; y <= R; y++) if (T(kind, R, y).passed) return y; return null }
 
 test('rules file shape and frozen RULES', () => {
-  assert.equal(RULES.status, 'draft_pending_owner_approval')
+  assert.equal(RULES.status, 'owner_approved')
   assert.deepEqual([...THRESHOLD_KINDS].sort(), ['amendment_proposal', 'amendment_ratification', 'escalation', 'ordinary'])
   assert.equal(RULES.roster.service_votes, false)
   assert.ok(Object.isFrozen(RULES) && Object.isFrozen(RULES.thresholds.ordinary.headcount))

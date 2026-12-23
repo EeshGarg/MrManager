@@ -203,14 +203,14 @@ Three tracks, each with its own branch namespace:
 - Council deliberation stays compartment-safe: a project justifies a plan only through the schema-bounded `basis` (closed enums and bounded numbers, no free text), and other projects see only the fields its author authorized with `council_metadata_policy` (default none). Authorizing metadata never lifts the pseudonym, and participating in governance never requires `public`.
 - Regression tests: `tests/compartments.test.mjs`, `tests/council-compartments.test.mjs`. Any new operation must be covered by its leak scan.
 
-## 13. Constitution (draft, pending owner approval)
+## 13. Constitution (owner-approved 2026-12-23)
 
 - The Usha Corporation Constitution is [docs/CONSTITUTION.md](docs/CONSTITUTION.md). Its legislative mechanics
   (cadence, roster denominators, thresholds, missed-participation causes, immutable rules) live only in
   `lib/constitution-rules.json`; `lib/constitution.mjs` (`threshold`, `review`, `sessionAt`) is the reference
   implementation. `tests/constitution.test.mjs` fails if the document and the rules file diverge: change both together.
-- Status: `draft_pending_owner_approval`. Existing operational requirements apply now; powers newly created by the
-  draft are not authoritative until the owner approves it.
+- Status: `owner_approved` (rules version 1.0.0, approved by the owner as written on 2026-12-23). Its powers are
+  authoritative, subordinate to law, provider agreements and binding security requirements.
 - Supremacy order: applicable law, provider agreements and binding security requirements > U.S. constitutional
   principles (adapted, see the Interpretation notes appendix) > the Constitution > legislation > operational policy
   (this file, DevOps.md). The verbatim U.S. text is in `docs/constitution/US-CONSTITUTION.md`; never edit it except

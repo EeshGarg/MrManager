@@ -1,6 +1,6 @@
 # Constitution of Usha Corporation (draft)
 
-Ratification status: **draft_pending_owner_approval**. Rules version: **0.1.0-draft**.
+Ratification status: **owner_approved**. Rules version: **1.0.0**.
 
 Machine-readable rules: [`lib/constitution-rules.json`](../lib/constitution-rules.json). Reference implementation:
 [`lib/constitution.mjs`](../lib/constitution.mjs). Foundational reference text:
@@ -252,8 +252,8 @@ toward confidentiality.
 
 ## Article XIX. Ratification status
 
-19.1 Status: `draft_pending_owner_approval`. This draft is submitted for owner approval. Until approved, newly created
-constitutional powers are not authoritative; existing operational requirements (Article I.4) apply now.
+19.1 Status: `owner_approved`. The owner approved this Constitution as written on 2026-12-23 (rules version 1.0.0).
+Its powers are authoritative from that date, subordinate to the sources ranked above it in Article I.1.
 
 19.2 On approval the owner's decision is recorded, the rules file status and version change together with this
 document, and later changes follow Article XIII.
