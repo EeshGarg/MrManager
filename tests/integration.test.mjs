@@ -16,7 +16,7 @@ import {validate} from '../lib/schema.mjs'
 const wrap = (name, opts, fn) => test(name, async () => { const sb = await sandbox({tag: 'mr-int-', ...opts}); try { await fn(sb) } finally { await sb.cleanup() } })
 const keeperReg = (core, p, session = 'keeper-' + p.id) => core.handle(p.key, 'register', {root: p.dir, worktree: p.dir, provider: 'claude', session, client: 'keeper'})
 
-test('version and schema', () => { assert.equal(VERSION, '0.10.0'); assert.equal(SCHEMA_VERSION, 2) })
+test('version and schema', () => { assert.equal(VERSION, '0.10.0'); assert.equal(SCHEMA_VERSION, 3) })
 
 test('every op input schema uses only supported types', () => {
   const walk = s => { if (!s || typeof s !== 'object') return; if (s.type) assert.ok(['object', 'string', 'integer', 'number', 'array', 'boolean'].includes(s.type), s.type); for (const v of Object.values(s.properties ?? {})) walk(v); walk(s.items); if (typeof s.additionalProperties === 'object') walk(s.additionalProperties) }
@@ -35,13 +35,13 @@ test('migration v1 -> v2 preserves data, adds tables, tags keeper sessions, and 
     old.exec("INSERT INTO audit(t,actor,op,request_id,detail) VALUES(1,'a','register',NULL,'{}')")
     old.close()
     const db = open(paths)
-    assert.equal(schemaVersion(db), 2)
+    assert.equal(schemaVersion(db), SCHEMA_VERSION)
     assert.equal(db.prepare('SELECT count(*) n FROM projects').get().n, 1)
     assert.equal(db.prepare('SELECT count(*) n FROM audit').get().n, 1)
     assert.deepEqual(db.prepare('SELECT id,kind FROM sessions ORDER BY id').all().map(r => [r.id, r.kind]), [['k2', 'keeper'], ['keeper-p1', 'keeper'], ['s1', null]])
     for (const t of ['forecasts', 'leases', 'compute_leases', 'work_items']) assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(t), t)
     db.close()
-    assert.ok(readdirSync(paths.backups).some(f => /pre-v2/.test(f)), 'pre-migration backup exists')
+    assert.ok(readdirSync(paths.backups).some(f => new RegExp("pre-v" + SCHEMA_VERSION).test(f)), 'pre-migration backup exists')
   } finally { rmSync(root, {recursive: true, force: true}) }
 })
 
@@ -181,6 +181,6 @@ wrap('mr keeper status / autostart are local and dry-run by default (no registry
   assert.deepEqual(mr('keeper', 'status'), {keepers: []})
   const dir = sb.repo('autostart')
   const e = mr('keeper', 'autostart', '--root', dir)
-  assert.equal(e.applied, false); assert.match(e.name, /^MrManagerKeeper-autostart$/); assert.match(e.command, /keeper run --root/)
+  assert.equal(e.applied, false); assert.match(e.name, /^MrManagerKeeper-autostart-[0-9a-f]{8}$/); assert.match(e.command, /keeper run --root/)
   assert.match(e.command, /conhost\.exe --headless/)
 })
