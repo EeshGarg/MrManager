@@ -146,11 +146,12 @@ async function main() {
   if (cmd === 'statement') {
     const a = {epoch: await epoch()}
     for (const k of ['task', 'remaining', 'requested', 'minimum', 'deadline', 'utilization', 'dependencies', 'justification']) if (flags[k] !== undefined) a[k] = String(flags[k])
+    if (flags.basis !== undefined) a.basis = JSON.parse(String(flags.basis))
     return print(await op('statement', a))
   }
   if (cmd === 'propose' && flags.shares) {
     const shares = Object.fromEntries(String(flags.shares).split(',').map(x => { const [k, v] = x.split('='); return [k.trim(), int(v, k)] }))
-    return print(await op('propose', {epoch: await epoch(), shares, reason: String(flags.reason ?? '')}))
+    return print(await op('propose', {epoch: await epoch(), shares, reason: String(flags.reason ?? ''), ...(flags.basis !== undefined ? {basis: JSON.parse(String(flags.basis))} : {})}))
   }
   if (cmd === 'vote' && rest[0]) return print(await op('vote', {epoch: await epoch(), choice: rest[0]}))
   if (cmd === 'request' && rest[0]) return print(await op('request', {epoch: await epoch(), from: rest[0], points: int(rest[1], 'points'), ...(flags.note ? {note: String(flags.note)} : {})}))
