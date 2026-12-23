@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.11.0 - 2026-12-23
+
+Schema 3 (lease observations; migration backs up first).
+
+Operational:
+- Provider exhaustion and recovery detection per pool (available / exhausted / recovering / unknown), shown in `status` and `utilization`. Recovery is confirmed only by a fresh provider reading, never by the clock alone. On recovery, resumable queued work is announced (counts only).
+- While a pool is exhausted, `work_claim` offers only deterministic work.
+- Retention: ended sessions (14 d), terminal leases and work items (30 d), audit (90 d; error rows 7 d), lease observations (30 d).
+- `mr mcp-config --root . [--provider claude|codex] [--write] [--force]`: prints, or merges into `.mcp.json`, a project-level MCP entry that points at the stable install path.
+- Briefing reports the install commit and branches when available. Failed reminders are retried, and scheduling follows the daemon clock.
+
+Advisory:
+- Lease observation mode: every admit and request decision is recorded. `lease_observations` reports would-block counts, false-positive candidates, decisions on unknown telemetry, and an `enforcement_ready` verdict. Enforcement stays off.
+
+Security:
+- Keeper autostart value names are unique per repository root (folder name plus a hash), so one repository can no longer overwrite another's login entry. A drive-root path no longer breaks quoting.
+- Lease ids owned by another project return E_NOT_FOUND, the same as missing ids (no enumeration oracle).
+- `work_update` on a claimed item requires the claimant session.
+- Briefing text from projects is flattened to one line, so it cannot forge report sections.
+- Hardware bottleneck names are allow-listed in self-evaluation text.
+
+Docs: COUNCIL.md (how to take part genuinely), ONBOARDING.md (10-step checklist).
+
 ## 0.10.0 - 2026-12-22
 
 Schema 2 (migration backs up the database first; v1 data preserved, covered by a test).

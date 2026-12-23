@@ -91,7 +91,7 @@ test('expiry reclaims leases past ttl and frees capacity', () => {
   const rn = L.renew(c.db, c.base({project: 'beta', id: q.lease.id, ttl_s: 1000}))
   assert.equal(rn.lease.expires, 2060)
   assert.equal(L.renew(c.db, c.base({project: 'alpha', id: a.lease.id})).ok, false)
-  assert.throws(() => L.renew(c.db, c.base({project: 'alpha', id: q.lease.id})), {code: 'E_FORBIDDEN'})
+  assert.throws(() => L.renew(c.db, c.base({project: 'alpha', id: q.lease.id})), {code: 'E_NOT_FOUND', message: 'lease not found'})
   // queued requests that wait past their ttl are cancelled, not granted later
   const c2 = setup()
   req(c2, {cpu_pct: 90, ttl_s: 3600}); const w = req(c2, {cpu_pct: 50, project: 'beta', session: 'b', ttl_s: 30})
@@ -194,7 +194,7 @@ test('release is idempotent and ownership is enforced', () => {
   const r2 = L.release(c.db, c.base({project: 'alpha', id: a.lease.id, now: 5000}))
   assert.equal(r1.state, 'released'); assert.equal(r2.state, 'released'); assert.equal(r2.ok, true)
   assert.equal(c.db.prepare('SELECT ended e FROM leases WHERE id=?').get(a.lease.id).e, 1000)   // second release does not rewrite history
-  assert.throws(() => L.release(c.db, c.base({project: 'beta', id: a.lease.id})), {code: 'E_FORBIDDEN'})
+  assert.throws(() => L.release(c.db, c.base({project: 'beta', id: a.lease.id})), {code: 'E_NOT_FOUND', message: 'lease not found'})
   assert.throws(() => L.release(c.db, c.base({project: 'alpha', id: 999})), {code: 'E_NOT_FOUND'})
 })
 
@@ -225,4 +225,100 @@ test('OPS_FRAGMENT and handlers', () => {
   const blind = L.createHandlers({db: c.db, now: () => c.clock.t, hw: () => { throw new Error('boom') }})
   assert.equal(blind.lease_request(ctx, {priority: 3, purpose: 'x', cpu_pct: 50}).decision, 'denied')
   assert.equal(h.lease_release(ctx, {id: g.lease.id}).state, 'reclaimed')
+})
+
+// ---- observation layer ----
+const setupObs = () => { const c = setup(); c.db.exec(L.MIGRATION_SQL_V3); return c }
+const obsRows = db => db.prepare('SELECT * FROM observations ORDER BY id').all()
+
+test('foreign and missing leases are indistinguishable (no enumeration oracle)', () => {
+  const c = setup()
+  const a = req(c, {})
+  const errOf = fn => { try { fn() } catch (e) { return e } }
+  const foreign = errOf(() => L.release(c.db, c.base({project: 'beta', id: a.lease.id})))
+  const missing = errOf(() => L.release(c.db, c.base({project: 'beta', id: 99999})))
+  assert.equal(foreign.code, 'E_NOT_FOUND'); assert.equal(foreign.code, missing.code); assert.equal(foreign.message, missing.message)
+})
+
+test('observations: request and admit decisions are recorded with measurements', () => {
+  const c = setupObs()
+  const g = req(c, {priority: 0, cpu_pct: 40})                       // granted
+  const d = req(c, {cpu_pct: 50, sample: sample({cpu_load: null}), project: 'beta'})   // denied: unknown telemetry
+  const ad = L.admit(c.db, {project: 'gamma', priority: 4, heavy: true, now: 1005, sample: sample()})
+  assert.equal(ad.ok, false)
+  const o = obsRows(c.db)
+  assert.equal(o.length, 3)
+  assert.deepEqual([o[0].kind, o[0].decision, o[0].would_block, o[0].project, o[0].priority, o[0].heavy], ['request', 'granted', 0, 'alpha', 0, 1])
+  assert.equal(o[0].measured_mem_free, 12288); assert.ok(Math.abs(o[0].measured_cpu_idle - 90) < 1e-9)
+  assert.deepEqual([o[1].decision, o[1].would_block, o[1].reason, o[1].measured_cpu_idle], ['denied', 1, 'telemetry_unknown', null])
+  assert.deepEqual([o[2].kind, o[2].decision, o[2].would_block, o[2].blocking_lease, o[2].reason, o[2].t], ['admit', 'blocked', 1, g.lease.id, 'higher_priority_lease_active', 1005])
+  assert.equal(d.decision, 'denied')
+})
+
+test('observations: recording is skipped without the table and never changes decisions', () => {
+  const plain = setup(), obs = setupObs()
+  const a = req(plain, {cpu_pct: 40}), b = req(obs, {cpu_pct: 40})
+  assert.deepEqual({...a, lease: {...a.lease, id: 0}}, {...b, lease: {...b.lease, id: 0}})
+  assert.equal(plain.db.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='observations'").get().n, 0)
+  assert.equal(L.admit(plain.db, {project: 'x', priority: 4, heavy: true}).ok, true)
+  assert.deepEqual(L.observeReport(plain.db), {available: false, enforcement_ready: false, reasons: ['observations_table_missing'], enforced: false, mode: 'advisory'})
+  assert.equal(L.ENFORCEMENT, false)
+})
+
+test('observeReport: block pairs, false positives, unknown telemetry', () => {
+  const c = setupObs()
+  const g = req(c, {priority: 0, cpu_pct: 40})                       // lease id 1, P0
+  L.admit(c.db, {project: 'beta', priority: 4, heavy: true, now: 1010, sample: sample()})   // blocked by P0
+  L.admit(c.db, {project: 'beta', priority: 3, heavy: true, now: 1020, sample: sample()})
+  L.release(c.db, c.base({project: 'alpha', id: g.lease.id, now: 1050}))                    // released 40s after 1010, 30s after 1020
+  L.admit(c.db, {project: 'beta', priority: 4, heavy: true, now: 1100, sample: null})       // unknown telemetry, grant
+  const r = L.observeReport(c.db, {since: 0})
+  assert.equal(r.total, 4); assert.equal(r.would_block, 2)
+  assert.deepEqual(r.would_block_by_priority, {'P4<-P0': 1, 'P3<-P0': 1})
+  assert.equal(r.false_positive_candidates.length, 2)
+  assert.deepEqual(r.false_positive_candidates.map(f => f.released_after_s), [40, 30])
+  assert.deepEqual(r.unknown_telemetry, {decisions: 1, grants: 1})
+  assert.equal(L.observeReport(c.db, {since: 1011}).total, 2)         // since filter
+  // outside the 60 s window is not a false-positive candidate
+  const late = L.observeReport(c.db, {fpWindowS: 10})
+  assert.equal(late.false_positive_candidates.length, 0)
+})
+
+test('observeReport: enforcement_ready verdict needs volume, span, no unknown grants, low block rate', () => {
+  const fill = (c, n, spanS, {blockEvery = 0, unknownGrant = false} = {}) => {
+    const ins = c.db.prepare("INSERT INTO observations(t,kind,project,priority,heavy,decision,would_block,reason,measured_mem_free,measured_cpu_idle) VALUES(?,'admit','p',4,1,?,?, 'x', ?, 50)")
+    for (let i = 0; i < n; i++) {
+      const wb = blockEvery && i % blockEvery === 0
+      ins.run(1000 + Math.floor(i * spanS / (n - 1)), wb ? 'blocked' : 'ok', wb ? 1 : 0, unknownGrant && i === 5 ? null : 8000)
+    }
+  }
+  const ready = (c, o) => L.observeReport(c.db, o)
+  let c = setupObs(); fill(c, 200, 86400)
+  assert.deepEqual([ready(c).enforcement_ready, ready(c).reasons], [true, []])
+  c = setupObs(); fill(c, 199, 86400)
+  assert.deepEqual(ready(c).reasons, ['insufficient_observations']); assert.equal(ready(c).enforcement_ready, false)
+  c = setupObs(); fill(c, 200, 86399)
+  assert.deepEqual(ready(c).reasons, ['insufficient_span'])
+  c = setupObs(); fill(c, 200, 90000, {unknownGrant: true})
+  assert.deepEqual(ready(c).reasons, ['grants_on_unknown_telemetry'])
+  c = setupObs(); fill(c, 200, 90000, {blockEvery: 2})
+  assert.deepEqual(ready(c).reasons, ['would_block_rate_too_high'])
+  c = setupObs(); fill(c, 20, 100)
+  assert.equal(ready(c, {minObservations: 10, minSpanS: 50}).enforcement_ready, true)   // thresholds configurable
+  assert.equal(L.ENFORCEMENT, false)                                                      // report never flips enforcement
+})
+
+test('prune removes old finished leases and observations, never live ones', () => {
+  const c = setupObs()
+  const old = req(c, {}), live = req(c, {project: 'beta'})
+  L.release(c.db, c.base({project: 'alpha', id: old.lease.id, now: 1100}))
+  const keepRelease = req(c, {project: 'gamma', now: 900000})
+  L.release(c.db, {project: 'gamma', id: keepRelease.lease.id, now: 900100, sample: sample()})
+  const p = L.prune(c.db, {now: 1100 + 7 * 86400 + 1})
+  assert.equal(p.leases, 1)                                        // only the old released one (ended 1100 < cut)
+  assert.equal(c.db.prepare('SELECT COUNT(*) n FROM leases WHERE id=?').get(old.lease.id).n, 0)
+  assert.equal(c.db.prepare('SELECT COUNT(*) n FROM leases WHERE id=?').get(live.lease.id).n, 1)
+  assert.equal(c.db.prepare('SELECT COUNT(*) n FROM leases WHERE id=?').get(keepRelease.lease.id).n, 1)
+  assert.ok(p.observations >= 2); assert.ok(obsRows(c.db).every(o => o.t >= 1100 + 7 * 86400 + 1 - 7 * 86400))
+  assert.deepEqual(L.prune(setup().db, {now: 5}), {leases: 0, observations: 0})   // works without the observations table
 })

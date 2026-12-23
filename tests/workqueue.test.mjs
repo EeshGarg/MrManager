@@ -116,6 +116,9 @@ test('release returns item with progress; only the claimant may release/complete
   assert.equal(code(() => c.h.work_release(A, {id: it.id, session: 'other'})), 'E_FORBIDDEN')
   assert.equal(code(() => c.h.work_complete(A, {id: it.id, session: 'other'})), 'E_FORBIDDEN')
   assert.equal(code(() => c.h.work_block(A, {id: it.id, session: 'other', question: 'q?'})), 'E_FORBIDDEN')
+  // update of a claimed item also requires the claimant: omitting session must not bypass the check
+  assert.equal(code(() => c.h.work_update(A, {id: it.id, objective: 'hijacked'})), 'E_INVALID')
+  assert.equal(code(() => c.h.work_update(A, {id: it.id, session: 'other', objective: 'hijacked'})), 'E_FORBIDDEN')
   const r = c.h.work_release(A, {id: it.id, session: 's1', completed_steps: ['a'], remaining_steps: ['b'], evidence: ['a done']})
   assert.equal(r.item.state, 'queued'); assert.deepEqual(r.item.completed_steps, ['a']); assert.equal(r.item.claimed_by, null)
   assert.equal(c.h.work_release(A, {id: it.id, session: 's1'}).state, 'queued')   // idempotent
