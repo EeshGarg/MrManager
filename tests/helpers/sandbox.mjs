@@ -50,7 +50,7 @@ export function raw(port, {method = 'POST', path = '/v1/version', headers = {}, 
 }
 
 // disclosure: legacy suites run with every project public (they address each other by real id); tests/compartments.test.mjs passes 'restricted'.
-export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public'} = {}) {
+export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public', config = {}} = {}) {
   const root = mkdtempSync(join(tmpdir(), tag))
   const home = join(root, 'home'), clockFile = join(root, 'clock')
   const owner = newToken(), enroll = newToken()
@@ -62,7 +62,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
   writeFileSync(join(root, 'config', 'auth.json'), JSON.stringify({owner: hashToken(owner), enroll: hashToken(enroll)}))
   writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({
     port, approval: {auto_approve_under: [join(root, 'repos')]}, council, compartments: {default_disclosure: disclosure},
-    telemetry: {claude: {reader: null, cache: join(home, '.claude', 'state', 'usage.json')}, codex: {sessions: join(root, 'codex')}, ...telemetry}}))
+    telemetry: {claude: {reader: null, cache: join(home, '.claude', 'state', 'usage.json')}, codex: {sessions: join(root, 'codex')}, ...telemetry}, ...config}))
   writeFileSync(clockFile, String(T0 + DEBATE))
   const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', MR_TEST_CLOCK_FILE: clockFile, MR_HOME_OVERRIDE: home,
     CODEX_HOME: join(root, 'codexhome'), APPDATA: join(root, 'appdata'), LOCALAPPDATA: join(root, 'localappdata')}

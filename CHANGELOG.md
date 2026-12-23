@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Owner-directed classification tiers (`strict` / `elevated` / `standard`), configured only in the owner's local config as `classification_tiers` (project-id prefixes or repo-basename globs; no project names in the repository). Enforced: strict is always restricted (public refused even for the owner), excluded from org-shared knowledge, limited to the `priority`/`blocked_on` council basis fields, never dispatched remotely and floored to workqueue class L4; elevated needs an audited `override_tier` for public disclosure, remote dispatch only to `trusted_ip` workers (never automatic without `elevated_auto`) and floors to L3. Standard is unchanged.
+- New owner-only op `classification_tiers` (`mr classification_tiers`; never on MCP, no write op). `mr verify` reports a strict project that is public, remote-enabled, leased or org-shared.
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
