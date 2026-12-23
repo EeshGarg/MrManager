@@ -1,5 +1,6 @@
 # Changelog
 
+<<<<<<< HEAD
 ## 0.15.0 (unreleased)
 
 Schema 9 (migration adds `leg_records` and `leg_inbox`; backs up first).
@@ -18,6 +19,13 @@ Schema 9 (migration adds `leg_records` and `leg_inbox`; backs up first).
 - The hourly council keeps running unchanged and still decides per-pool allocation plans and transfers (`docs/COUNCIL.md`).
 - Thresholds and constitutional review come from `lib/constitution.mjs` (`threshold`, `review`); decisions are mapped onto constitution decision kinds and a ratification counts as having a recorded proposal stage only when its stage-1 item passed. Legislative decisions are advisory records; nothing executes them automatically.
 - Tests: `tests/legislature-unit.test.mjs`, `tests/legislature.test.mjs`; exact schema assertions updated to 9 / 10 migration slots.
+=======
+## Unreleased
+
+Schema 9 (migration 9 adds `compute_queue` and `compute_settings`; backs up first).
+
+- Automatic dispatch (default off): deterministic compute scheduler on the daemon tick (`lib/computesched.mjs`). New ops `compute_enqueue`, `compute_queue_list`, `compute_cancel` (project) and owner-only `compute_autodispatch` (never on MCP); new per-project MrLAN flag `auto_dispatch` and `mrlan.autodispatch_max`. Dispatches via the `mr fleet-run` path to available workers with known memory, one job in flight per worker, bounded kinds only on window-scheduled workers, 2 GiB free-memory reserve checked on this machine too; transient failures re-queue with backoff, a genuine test failure enqueues one deduplicated diagnosis work item, closing windows re-queue to an always-on worker. `fleetrun` now honors dated exceptions and the ledger median for the stop margin. See docs/MRLAN.md, Automatic dispatch.
+>>>>>>> 5332bfc (Add deterministic compute scheduler (automatic dispatch, default off))
 
 ## 0.14.0 - 2026-12-23
 
