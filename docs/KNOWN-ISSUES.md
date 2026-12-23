@@ -73,6 +73,14 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
 
 ### Open
 
-- Real installs still use the configured/default port; if it lands in an excluded range the daemon cannot start and
-  the user now sees why, but there is no automatic fallback port (not implemented).
+- Mitigated in 0.14.0 (unreleased): if the configured port cannot be bound (`EACCES` from an excluded range, or
+  `EADDRINUSE` from a non-MrManager program) the daemon tries configured+1..+9, then an OS-assigned port, on
+  127.0.0.1 only, and publishes the live port in discovery.json and daemon.json; clients, keepers and the MCP server
+  follow discovery. `mr verify`/`mr doctor` report "daemon port: FALLBACK ...". It is a mitigation, not a cure: the
+  port can differ between starts, anything hard-coded to the configured port (a firewall rule, a script that skips
+  discovery) will not follow, and `port_fallback: false` in config.json restores the strict behavior. A second daemon
+  still refuses (exit 3) when a MrManager daemon answers on the configured port, a candidate, or the port in
+  discovery/daemon.json. Two daemons started at the same instant could in theory both pass that check; not observed,
+  not tested. Tests: `tests/port-fallback.test.mjs` (blocked port via a listener, all alternates blocked, a real
+  Windows excluded range when the machine has one, second-daemon refusal).
 - Git spawn latency of >30 s would still fail the call, but now with an accurate error.
