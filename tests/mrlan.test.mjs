@@ -80,11 +80,13 @@ test('duplicate job_key prevented, idempotent for same project, including concur
     const cfg = mkcfg(); T = 1000
     await probed(a, cfg, {big: status(), small: status({LogicalProcessors: 8, AvailableMiB: 12000})})
     const rs = await Promise.all([Promise.resolve().then(() => M.acquireLease(a, base({cfg}))), Promise.resolve().then(() => M.acquireLease(b, base({cfg, project: 'beta', job_kind: 'test'})))])
-    assert.equal(rs.filter(r => r.ok).length, 1)
-    assert.equal(rs.find(r => !r.ok).reason, 'duplicate_job')
+    // Uniqueness is per (project, job_key): the other project's identical key is neither a collision nor an oracle for alpha's key.
+    assert.equal(rs[0].ok, true)
+    assert.notEqual(rs[1].reason, 'duplicate_job')
+    assert.notEqual(rs[1].existing, true, 'never handed the other project\'s lease')
     const again = M.acquireLease(a, base({cfg}))
     assert.equal(again.ok, true); assert.equal(again.existing, true)
-    assert.equal(a.prepare("SELECT COUNT(*) n FROM compute_leases WHERE state='active'").get().n, 1)
+    assert.equal(a.prepare("SELECT COUNT(*) n FROM compute_leases WHERE state='active' AND project='alpha'").get().n, 1)
     a.close(); b.close()
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })
@@ -245,7 +247,9 @@ test('handlers: lease/heartbeat/release round trip with local fallback on refusa
   assert.equal(g.granted, true); assert.equal(g.plan.executes, false)
   assert.equal(h.compute_status(ctx).leases.length, 1)
   assert.equal(h.compute_heartbeat(ctx, {job_key: 'h1'}).ok, true)
-  assert.equal(h.compute_lease({project: 'beta'}, {job_key: 'h1', job_kind: 'test', cpus: 1, mem_mb: 1, classification: 'L1'}).reason, 'duplicate_job')
+  const probe = h.compute_lease({project: 'beta'}, {job_key: 'h1', job_kind: 'test', cpus: 1, mem_mb: 1, classification: 'L1'})
+  assert.notEqual(probe.reason, 'duplicate_job', 'another project\'s job key is not an existence oracle')
+  assert.equal(probe.lease.id !== g.lease.id, true, 'beta gets its own lease, never alpha\'s')
   const no = h.compute_lease(ctx, {job_key: 'h2', job_kind: 'build', cpus: 1, mem_mb: 1, classification: 'L4'})
   assert.equal(no.granted, false); assert.equal(no.fallback.mode, 'local')
   assert.equal(h.compute_release(ctx, {job_key: 'h1'}).state, 'released')
@@ -585,4 +589,13 @@ test('drainPlan: pure plan for closing/closed windows', async () => {
   assert.equal(M.drainPlan(f.db, cfg, 'precision', T).actions[0].action, 'checkpoint_and_redistribute')
   assert.equal(M.drainPlan(f.db, cfg, 'bessie', at('2026-12-23T23:00')).draining, false)
   assert.equal(M.drainPlan(f.db, cfg, 'precision', at('2026-12-23T21:40'), {within_min: 10}).draining, false)
+})
+test('migration mrlan_project_scoped_job_key: an old global-unique index is replaced by (project, job_key)', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(M.MIGRATION_SQL); db.exec('DROP INDEX compute_leases_active_project')
+  db.exec("CREATE UNIQUE INDEX compute_leases_active ON compute_leases(job_key) WHERE state='active'")
+  const ins = p => db.prepare("INSERT INTO compute_leases(project,job_key,worker,cpus,mem_mb,state,classification) VALUES(?,'k','w',1,1,'active','L1')").run(p)
+  ins('alpha'); assert.throws(() => ins('beta'))
+  db.exec(M.MIGRATION_SQL_PROJECT_SCOPED); db.exec(M.MIGRATION_SQL_PROJECT_SCOPED)   // idempotent
+  ins('beta'); assert.throws(() => ins('alpha'), 'same project still unique')
 })
