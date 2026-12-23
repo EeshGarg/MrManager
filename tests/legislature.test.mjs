@@ -47,7 +47,7 @@ test('authentication: only an authenticated representative session votes; enroll
     assert.equal(out.status, 'closed')
     const res = out.items[0].result
     assert.equal(res.outcome, 'passed'); assert.deepEqual(res.tally, {yes: 4, no: 0, abstain: 0, missing: 1})
-    assert.deepEqual([res.threshold.need_heads, res.threshold.roster_heads], [3, 5])
+    assert.deepEqual([res.threshold.need_heads, res.threshold.headcount_roster], [3, 5])
     const missed = rows(w.core, 'missed').filter(m => m.session === sid)
     assert.deepEqual(missed.map(m => [m.actor, m.body.cause]), [[e.id, 'authentication_failure']])
     // only the representatives' own ballots exist; nothing was cast by the service, owner or keeper

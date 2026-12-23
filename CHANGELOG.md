@@ -12,7 +12,7 @@ Schema 9 (migration adds `leg_records` and `leg_inbox`; backs up first).
 - Durable cursor-based notification inbox per project; only major/extraordinary results are published to the shared channel, as counts and outcomes. The daemon adds a timer aligned to legislative boundaries next to its 60-second tick.
 - New ops: `legislature_agenda`, `legislature_propose`, `legislature_ballot`, `legislature_ack`, `legislature_escalate`, `legislature_explain`, `legislature_session`, `legislature_history`, `legislature_attendance`, `legislature_inbox` (MCP), `legislature_verify` (owner only). All non-owner output passes compartment redaction (`redactLegislature`); the compartments leak scan covers them.
 - The hourly council keeps running unchanged and still decides per-pool allocation plans and transfers (`docs/COUNCIL.md`).
-- Not yet integrated: `threshold()` comes from the stand-in `lib/legislature-thresholds.mjs` and constitutional `review()` defaults to a permissive stub until `lib/constitution.mjs` lands (both marked TODO-INTEGRATE). Legislative decisions are advisory records; nothing executes them automatically.
+- Thresholds and constitutional review come from `lib/constitution.mjs` (`threshold`, `review`); decisions are mapped onto constitution decision kinds and a ratification counts as having a recorded proposal stage only when its stage-1 item passed. Legislative decisions are advisory records; nothing executes them automatically.
 - Tests: `tests/legislature-unit.test.mjs`, `tests/legislature.test.mjs`; exact schema assertions updated to 9 / 10 migration slots.
 
 ## 0.14.0 - 2026-12-23

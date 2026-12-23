@@ -4,8 +4,8 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
-import {createLegislature, MIGRATION_SQL, slotKind, sessionId, timing, TYPES, canonical, rowHash, GENESIS, structuralReview, CAUSES} from '../lib/legislature.mjs'
-import {threshold, RULES} from '../lib/legislature-thresholds.mjs'
+import {createLegislature, constitutionalReview, decisionKind, MIGRATION_SQL, slotKind, sessionId, timing, TYPES, canonical, rowHash, GENESIS, structuralReview, CAUSES} from '../lib/legislature.mjs'
+import {threshold, RULES, sessionAt} from '../lib/constitution.mjs'
 import {check} from '../lib/schema.mjs'
 
 const DAY0 = Date.UTC(2026, 11, 23) / 1000          // 2026-12-23T00:00Z
@@ -44,6 +44,7 @@ test('cadence: 96 sessions per UTC day, major exactly at :00, ids deterministic 
   assert.equal(ids[0], '2026-12-23T00:00Z/major'); assert.equal(ids[1], '2026-12-23T00:15Z/mini'); assert.equal(ids[95], '2026-12-23T23:45Z/mini')
   assert.throws(() => slotKind(DAY0 + 7 * 60), /cadence/)
   // the mandated classification is total over the proposal types
+  for (let i = 0; i < 96; i++) assert.equal(slotKind(DAY0 + i * t.slot), sessionAt((DAY0 + i * t.slot) * 1000).kind, 'agrees with constitution sessionAt')
   assert.deepEqual(Object.keys(TYPES).filter(k => TYPES[k] === 'major').sort(), ['allocation_policy', 'amendment', 'dispute', 'infrastructure', 'policy', 'strategy'])
 })
 
@@ -69,7 +70,7 @@ test('a day of ticks with the injected clock opens and closes exactly 96 session
   assert.equal(w.L.verify().ok, true)
 })
 
-test('threshold stand-in: exact boundaries for every kind, both chambers, whole-roster denominators', () => {
+test('constitution threshold() as used by the tally: exact boundaries for every kind, both chambers, whole-roster denominators', () => {
   const T = (kind, n, W, y, yw) => threshold(kind, {headcountRoster: n, weightRoster: W, yesHeads: y, yesWeight: yw})
   // ordinary: strict majority of BOTH chambers
   assert.equal(T('ordinary', 4, 40, 2, 20).passed, false)      // exactly half fails
@@ -77,7 +78,7 @@ test('threshold stand-in: exact boundaries for every kind, both chambers, whole-
   assert.equal(T('ordinary', 5, 50, 3, 30).passed, true)
   assert.equal(T('ordinary', 5, 50, 3, 25).passed, false)      // heads pass, weight exactly half fails
   assert.equal(T('ordinary', 5, 51, 2, 50).passed, false)      // weight passes, heads fail
-  assert.deepEqual([T('ordinary', 4, 40, 0, 0).need_heads, T('ordinary', 4, 41, 0, 0).need_weight], [3, 21])
+  assert.deepEqual([T('ordinary', 4, 40, 0, 0).need_heads, T('ordinary', 4, 41, 0, 0).need_weight_exact], [3, '41/2'])
   // escalation and amendment proposal: two-thirds, inclusive
   for (const k of ['escalation', 'amendment_proposal']) {
     assert.equal(T(k, 3, 30, 2, 20).passed, true)
@@ -97,7 +98,7 @@ test('threshold stand-in: exact boundaries for every kind, both chambers, whole-
   assert.throws(() => T('nonsense', 1, 1, 1, 1), /unknown threshold/)
   assert.throws(() => T('ordinary', 1, 1, 0.5, 1), /integer/)
   // the values come from the rules file
-  assert.deepEqual(T('ordinary', 3, 3, 0, 0).rule, RULES.thresholds.ordinary)
+  assert.equal(T('ordinary', 3, 3, 0, 0).heads_strict, RULES.thresholds.ordinary.headcount.strict)
 })
 
 test('proposal filing: next session of the right kind, major-only types refused for minis, frozen agendas, no retroactivity', () => {
@@ -155,7 +156,7 @@ test('ballots: window enforced, duplicates refused, abstentions attend but are n
   const res = rec(w.db, 'result').find(r => r.item === item).body
   assert.deepEqual(res.tally, {yes: 2, no: 1, abstain: 1, missing: 1})
   assert.equal(res.outcome, 'failed')                        // 2 of 5 is not a majority of the whole roster
-  assert.deepEqual([res.threshold.need_heads, res.threshold.need_weight, res.threshold.roster_heads, res.threshold.roster_weight], [3, 26, 5, 50])
+  assert.deepEqual([res.threshold.need_heads, res.threshold.need_weight_exact, res.threshold.headcount_roster, res.threshold.weight_roster, res.threshold.weight_strict], [3, '25', 5, 50, true])
   const close = rec(w.db, 'session_close').find(c => c.session === sid).body
   assert.deepEqual(close.attendance.filter(a => a.present).map(a => a.id), ['rep1', 'rep2', 'rep3', 'rep4'])
   const missed = rec(w.db, 'missed').filter(m => m.session === sid)
@@ -186,7 +187,7 @@ test('ordinary decisions: passes at strict majority of both chambers; weights fr
   for (const id of ['rep1', 'rep2', 'rep3']) w.as(id)('legislature_ballot', {session: sessionId(S3), item, choice: 'yes'})
   w.set(S3 + 780); w.tick()
   const r3 = rec(w.db, 'result').find(x => x.item === item).body
-  assert.equal(r3.threshold.roster_weight, 80); assert.equal(r3.outcome, 'failed')
+  assert.equal(r3.threshold.weight_roster, 80); assert.equal(r3.outcome, 'failed')
 })
 
 test('escalation: 2/3 + 2/3 opens an extraordinary major session at once; it does not enact; failed motion opens nothing', () => {
@@ -381,4 +382,24 @@ test('history search by kind, outcome and type; lapsed items of a slot that was 
   const page = w.as('rep1')('legislature_history', {limit: 1})
   assert.equal(page.results.length, 1); assert.ok(page.next_before)
   assert.notEqual(w.as('rep1')('legislature_history', {limit: 1, before: page.next_before}).results[0].seq, page.results[0].seq)
+})
+
+test('default constitutional review: decision kinds mapped, independent reviewer, ratification needs a recorded passed proposal stage', () => {
+  assert.deepEqual(['surplus_transfer', 'balancing', 'policy', 'coordination', 'escalation'].map(type => decisionKind({type})), ['transfer', 'allocation', 'policy', 'policy', 'escalation'])
+  assert.equal(decisionKind({type: 'amendment', stage: 'amendment_ratification'}), 'amendment_ratification')
+  const base = {type: 'amendment', stage: 'amendment_ratification', proposer: 'rep1', effective_at: 10, effective_default: 10}
+  assert.equal(constitutionalReview(base, {proposal_recorded: true}).ok, true)
+  assert.deepEqual(constitutionalReview(base, {}).violations.map(v => v.rule), ['ratification_without_recorded_proposal'])
+  assert.deepEqual(constitutionalReview({...base, type: 'policy', effective_at: 5}).violations.map(v => v.rule), ['no_retroactive_legitimization'])
+  // end to end with the default review: both amendment stages pass review because stage 1 is recorded as passed
+  const w = world()
+  const S = DAY0 + 3600, yes = {rep1: 'yes', rep2: 'yes', rep3: 'yes', rep4: 'yes'}
+  const amend = P({type: 'amendment', duration_s: 86400, implementation: {mechanism: 'documentation', owner_action_required: true}})
+  const r1 = runSession(w, S, yes, {proposals: [amend]}).results[0]
+  assert.equal(r1.outcome, 'passed'); assert.equal(r1.review.ok, true)
+  w.set(S + 3600 + 1); w.tick(); w.set(S + 3600 + 480)
+  for (const id of Object.keys(yes)) w.as(id)('legislature_ballot', {session: sessionId(S + 3600), item: r1.ratification_item, choice: 'yes'})
+  w.set(S + 3600 + 780); w.tick()
+  const r2 = rec(w.db, 'result').find(r => r.item === r1.ratification_item).body
+  assert.equal(r2.outcome, 'passed'); assert.equal(r2.review.ok, true); assert.equal(r2.decision.status, 'ratified_pending_owner_approval')
 })

@@ -6,8 +6,8 @@ What it is and is not:
 
 - **Operational:** session scheduling, roster freezing, proposal filing, ballots, acknowledgments, tallies, attendance and missed-participation records, the hash-chained record, the inbox, and the history and attendance views.
 - **Advisory:** every adopted decision is a record (`advisory: true`). Nothing in MrManager executes a decision automatically. Implementation happens through the mechanism the decision names (for example the hourly council, the work queue or an owner configuration change).
-- **Draft constitution:** cadence, denominators, thresholds and causes come from `lib/constitution-rules.json` (status `draft_pending_owner_approval`). Newly invented constitutional powers are not authoritative until the owner approves that draft.
-- **Not yet integrated:** constitutional review. The daemon calls an injectable `review(decision, context)` that defaults to a permissive stub (marked `TODO-INTEGRATE`). A built-in structural review always runs (see section 6). The `threshold()` function comes from a local stand-in, `lib/legislature-thresholds.mjs`, until `lib/constitution.mjs` lands.
+- **Constitution:** cadence, denominators, thresholds and causes come from `lib/constitution-rules.json`; `threshold()` and `review()` come from `lib/constitution.mjs`, the reference implementation of `docs/CONSTITUTION.md` (see AGENTS.md section 13). The legislature never changes those files.
+- **Review:** every item that meets its threshold passes the built-in structural review and the constitutional `review()` (section 6). `createCore(paths, env, {review})` can inject a different review for tests.
 
 ## 1. Sessions and timing
 
@@ -94,9 +94,9 @@ All thresholds use the entire frozen roster as denominators, never only the part
 | amendment_proposal | at least 2/3 | at least 2/3 |
 | amendment_ratification | at least 3/4 | at least 3/4 |
 
-Every result records the full math: `need_heads`, `need_weight`, `yes_heads`, `yes_weight`, `roster_heads`, `roster_weight`, which chamber passed, and the tally (`yes`, `no`, `abstain`, `missing`).
+Every result records the full math as returned by `threshold()`: `need_heads`, `need_weight_exact` (an exact fraction; the weight test is `yes > need` when `weight_strict`, else `yes >= need`), `yes_heads`, `yes_weight_exact`, `headcount_roster`, `weight_roster`, `heads_ok`, `weight_ok`, `reason`, and the tally (`yes`, `no`, `abstain`, `missing`).
 
-An item that meets its threshold then goes through review. The built-in structural review always runs: a mini session cannot decide a major-only type, a mini decision cannot exceed the temporary duration, no decision may take effect retroactively, and a transfer cannot go from a project to itself. Then the injected constitutional review runs. Any violation, or a review that throws, marks the item `blocked`: no decision is adopted. Outcomes are `passed`, `failed`, `blocked`, and `lapsed` (the session was never held).
+An item that meets its threshold then goes through review. The built-in structural review always runs: a mini session cannot decide a major-only type, a mini decision cannot exceed the temporary duration, no decision may take effect retroactively, and a transfer cannot go from a project to itself. Then the constitutional review runs: `lib/constitution.mjs` `review()` with the decision mapped to a constitution decision kind (`surplus_transfer` -> `transfer`; allocation-type proposals -> `allocation`; amendment stages -> `amendment_proposal` / `amendment_ratification`; escalation motions -> `escalation`; everything else -> `policy`), the proposer, a `retroactive` flag, an independent reviewer id, and `proposal_recorded` (true only when the stage-1 item a ratification ratifies has a recorded `passed` result). Any violation, or a review that throws, marks the item `blocked`: no decision is adopted. Violations are recorded as `{rule, immutable, message}`. Outcomes are `passed`, `failed`, `blocked`, and `lapsed` (the session was never held).
 
 An adopted decision carries `effective_at`, `expires_at`, `duration_s`, `scope`, `terms`, `implementation`, `stage`, `status` (`adopted` or `ratified_pending_owner_approval`) and `advisory: true`.
 
