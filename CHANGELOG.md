@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.13.0 (unreleased)
+## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
 
@@ -8,6 +8,12 @@ Schema 6 (migration adds `council_metadata_policy`; backs up first).
 - New op `council_metadata_policy` (owner for any project, a project only for itself; no `fields` reads): the project authorizes which basis fields other projects may see. Default is none, so the view stays `{stage, shares, at}`. Revoke with `fields: []`. The policy applies equally to public projects, never reveals identity, and the author and owner always see the full basis.
 - Basis is kept out of audit details; restricted projects need no disclosure change to register, be seated, deliberate, propose and vote.
 - CLI: `--basis '<json>'` on `mr statement` and `mr propose`.
+- Fleet monitor: one `fleet.mjs status <worker>` per scheduled worker, run concurrently. A worker in scheduled downtime is never contacted. A failure on one worker no longer hides the others.
+- Fix the intermittent sandbox-test failure (see docs/KNOWN-ISSUES.md):
+  - The test drew random ports, and about 9% of that range is a Windows excluded port range here. The test port now comes from the OS.
+  - `startDaemon` now reports an early daemon exit with its reason instead of a silent `running: false`.
+  - A git timeout now reports `E_UNAVAILABLE` (deadline 30 s, `MR_GIT_TIMEOUT_MS`) instead of a false "not registered".
+- docs/PRIVACY.md records the historical privacy exposure and its remediation.
 
 ## 0.12.2 - 2026-12-23
 
