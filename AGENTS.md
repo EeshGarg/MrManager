@@ -96,6 +96,66 @@ Never treat one state as proof of another. Report each separately:
 - No automatic paid spending. No automatic reset redemption. Both need operator approval each time.
 - Promotional multipliers already in provider measurements are not applied again. Never double count them.
 
+### Continuous productive utilization
+
+- Do not wait idle on asynchronous work. When a suite, build or deployment check starts, record its state, hand it
+  to an eligible worker where practical (`mr fleet-run`), and move on to independent work. Come back for the result
+  and resolve any failure before promoting the change.
+- Default target is 92.5% of available AI allowance (band 90–95%) unless a configured promotional target applies.
+  Underutilization is answered with more useful engineering work, never with synthetic consumption.
+- Keep a prioritized ready-work backlog of independent, immediately executable tasks (the work queue, `mr work_*`).
+  Feature freezes still hold. Extra work improves correctness, reliability, security, accessibility, performance,
+  documentation or maintainability.
+- Expand verification where justified: property, fuzz, security and authorization, concurrency, crash recovery,
+  boundary, install and uninstall, performance and long-run reliability tests. Never inflate counts with redundant
+  assertions.
+- Use isolated worktrees for parallel agents and integrate through the release branch.
+- Report allowance use and projection, idle time, time waiting on tests, work done during asynchronous runs,
+  verified deliverables, defects found and fixed, and remaining ready work.
+- Security policies, release gates, the browser hold, hardware windows, memory reserves, compartments and owner
+  approvals always win over utilization targets. Reset redemption stays a manual owner decision.
+
+### Legislative service and development repository (permanent)
+
+- The installed MrManager daemon is the neutral legislative and resource-coordination service. It never votes,
+  proposes or requests capacity on its own behalf, and it holds no privileged vote.
+- This development repository takes part in governance as an ordinary registered project, through one designated
+  representative session. Its proposals, votes, requests and returns of unused capacity are genuine and
+  evidence-based.
+- G16 is the sole authoritative coordinator. Worker-mode instances on other machines (when deployed) are
+  executors only: no competing legislature and no duplicate provider accounting.
+
+### Standing roles (responsibilities, not permanently running sessions)
+
+A role is a responsibility that a session takes on when there is work for it. No role justifies a model session
+that runs idle. Roles reuse existing mechanisms wherever one exists.
+
+| Role | Responsibility | Mechanism |
+|---|---|---|
+| MrManager representative | Sole channel between this repository and the legislative service: statements, proposals, votes, transfers, reports | `mr` CLI/MCP as project `mrmanager`; one session at a time |
+| Repository historian | Architecture, decisions and continuity | `CHANGELOG.md`, `docs/`, this file |
+| Git historian | Regressions, reverts, removed implementations and solved problems | `git log`/`git bisect` before re-investigating; record findings in `docs/KNOWN-ISSUES.md` |
+| MrsKnowledge representative | Authorized retrieval, ingestion and documentation of findings | MrsKnowledge interfaces, within section 12 |
+| Cross-project integration | Find reusable practices in authorized repositories; adapt and test them independently | Sanitized findings through MrsKnowledge; never copy restricted material |
+| Storage optimization | Reduce storage use without losing unique data | Read-only audits first; deletion only after verified recovery and owner approval for unique data |
+| Efficiency | Lower the cost of engineering, runtime, builds, tests and reasoning | Profiling, deterministic tooling; savings reinvested in more verified work |
+| Capacity economics | Maximize verified output within authorized allowances | `utilization`, `forecast`, work queue, council transfers |
+
+### Utilization standards
+
+- Targets: 92.5% of eligible authorized AI allowance (subject to protected reserves and binding provider limits),
+  80–95% eligible compute where workload and hardware justify it, and zero avoidable agent idle time.
+- Forecast each provider, model and window separately from genuine telemetry and the actual remaining operating
+  time. Correct a projected shortfall immediately, not at the end of the window.
+- When a target is missed, record the miss, its root cause, the correction and the prevention (morning briefing
+  queue). Report legitimate external constraints as they are. Never fabricate utilization.
+- Prefer deterministic scheduling (work queue, compute queue, fleet plan) over agents remembering instructions.
+  Automatic remote dispatch stays off until its acceptance gates pass and the owner enables it.
+- Commit meaningful logical units promptly. No empty commits, artificial fragmentation or churn. One writer per
+  component; parallel work in isolated worktrees, integrated through the release branch.
+- Report installed versions separately from repository versions. Proposed worker functionality is not "deployed"
+  until a real end-to-end run on the worker succeeds.
+
 ## 8. Provider exhaustion
 
 - When a provider is exhausted, deterministic services keep running without any model call. These are heartbeats,

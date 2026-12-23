@@ -54,7 +54,17 @@ State: `{state, reason, tripped_at, evidence:{failed_logons, lockouts, launches_
 
 `onTrip.notice` is a fixed-template string that passes `lib/channel.mjs sanitize()`. Hook errors are swallowed and reported as `hook_error`; the breaker still opens.
 
-Ops: `auth_watch` (auth any, read-only; `{poll:true}` probes first) and `auth_watch_reset` (auth owner, mutation). `createHandlers({db?, now, watch})`; `db` is unused (state is in memory, re-derived from the probe; after a restart the breaker starts `closed` and re-trips from the 24 h lookback if evidence remains).
+Ops: `auth_watch` (auth any, read-only; `{poll:true}` probes first) and `auth_watch_reset` (auth owner, mutation). `createHandlers({db?, now, watch})`; `db` is unused by the handlers (breaker state lives in memory; the daemon persists and restores it, see Persistence).
+
+## Persistence and restore
+The daemon persists the breaker in `state/authwatch.json` after every poll and owner reset. The file is versioned: `{version: 1, state, reason, tripped_at, half_open_at, last_reset, restored_from, saved_at}`.
+
+`watch.restore(saved)` loads it directly at daemon start (no synthetic event replay):
+- Strict validation: known keys only, `version` must be 1 (files written before versioning have no `version` and are accepted only if they pass every other check), `state` one of `closed|open|half_open`, finite non-negative timestamps, and trip fields consistent with the state.
+- Fails safe: a missing-field, malformed, corrupt (unparseable) or unknown/future-version file opens the breaker with reason `restore_invalid` and the cooldown starting now. It never yields `closed`. A file that does not exist is a first start and stays `closed`.
+- Never weakens: restore only moves toward `open`. If the breaker is already stricter than the saved state it is kept, and an earlier `tripped_at` is never pushed later.
+- Preserves `tripped_at` and `half_open_at`, so the cooldown is not restarted by a restart. Evidence counters are not restored; a restored `half_open` still needs a clean poll after the restart before an owner reset can close it.
+- Runs no hooks. The daemon re-asserts the browser hold and writes a `auth_watch.trip` audit row (`restored: true`) for any restored non-closed state.
 
 ## Wiring (coordinator, not done here)
 1. Add `OPS_FRAGMENT` to `lib/ops.mjs` (`OPS = {..., ...AUTHWATCH_OPS}`) and `createHandlers` to the handler assembly (handlers may return promises; confirm the op dispatcher awaits them).

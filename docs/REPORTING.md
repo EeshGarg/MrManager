@@ -109,6 +109,15 @@ Reports are sent to a shared coordinator. Never include:
 - Sensitive repository identities: private repository names, client names, or unreleased project names. Event ids should use only the role, model and your sequence.
 - Free-text explanations. The report and error schemas have no free-text fields; do not try to smuggle notes into ids or codes.
 
+## 7a. Utilization advice and metrics (read-only)
+
+Two read-only ops (any registered caller; advisory, they never start, stop or throttle an agent):
+
+- `concurrency_advice` (`mr` op, optional `pool`): from the utilization controller's target pace, the measured current pace, the forecast projection and the measured points per agent-hour, it returns `direction` (increase, hold, decrease), `recommended_agents` (an integer from 1 to 12 by default; `concurrency.max_agents` and `concurrency.step_max` in the config), `current_agents` (open non-keeper sessions), `reasons` and `limited_by` (ready_work, allowance, deadline or unknown_telemetry). It never plans past the 95% band upper bound, never adds more agents than there are ready work items (a starved queue says `ready_work_low` and recommends a deeper audit, not filler), and holds when any input is unknown. Points per agent-hour is derived from provider-measured usage and measured worker-hours over at least 3 hours; with less, it is unknown and the advice is hold. The promotional deadline is taken from the utilization controller.
+- `ops_metrics` (optional `pool`, `window_s`, default 24 h): `agent_idle_s` (gaps over 5 minutes between self-reported events inside open AI sessions), `queue_starvation` (minutes with an open AI session and no queued or claimed work item; reconstructed from item times, so estimated), `compute_utilization` per worker (busy time from the compute job ledger over scheduled availability, so a worker's scheduled downtime is not idle capacity), `tokens` (provider-reported usage and self-reported tokens, kept apart and labeled) and `verified_output` (verified events plus work items completed with evidence; a count of records, not a productivity score).
+
+Every value carries `state`: measured, estimated or unknown. Unknown is `null` and is never shown as 0. Keeper sessions are excluded everywhere. A project caller gets its own row and a count of other projects, never their names. Both appear in a short Utilization section of the daily briefing. Targets (AI allowance 90-95%, eligible compute 80-95%, avoidable idle 0%) are proposed operating targets, not measured utilization.
+
 ## 8. Checklist for each agent
 
 1. Confirm the repository is registered (`mr health`).

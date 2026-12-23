@@ -1,0 +1,49 @@
+# DevOps
+
+Operational procedures for MrManager. AGENTS.md sets the rules; this file says how to carry them out.
+
+## Build and test
+
+- Runtime: Node 24 (22.13 minimum), zero npm dependencies. Nothing to build.
+- Full suite: `npm test` (`npm.cmd test` if `npm.ps1` is blocked). It runs `test.mjs` and every `tests/*.test.mjs`.
+- Single file: `node --test tests/<name>.test.mjs`.
+- Property tests are seeded. Replay a failure with `MR_PROP_SEED=<n>`.
+- Tests that start daemons use OS-assigned ports. Never pick random ports: Windows reserves excluded port ranges.
+- A failure that passes on rerun is still a failure to investigate. Record it in `docs/KNOWN-ISSUES.md`.
+
+## Offloading verification to a worker
+
+While a suite runs, the session moves on to independent work.
+
+1. Commit the snapshot. The dispatcher refuses tracked changes.
+2. `node "$env:LOCALAPPDATA\Programs\MrLAN\fleet.mjs" send bessie <repo>` prints the snapshot ID.
+3. `node "$env:LOCALAPPDATA\Programs\MrLAN\fleet.mjs" run bessie <ID> test`, or `mr fleet-run --worker bessie --root <repo> --job test`,
+   which also gates on schedule and memory and records ledger evidence.
+4. The coordinator must have at least 2 GiB of RAM free before sending. The dispatcher refuses otherwise.
+5. Precision only inside 08:00–22:00 America/Detroit, bounded workloads only. Never wake it.
+
+## Release
+
+1. Integrate agent branches into `release/vX.Y` and resolve conflicts by keeping both sides' intent.
+   Renumber migrations so each schema version is unique.
+2. Bump `VERSION` (`lib/paths.mjs`), `package.json` and the installed-version assertion in `test.mjs`. Date the
+   CHANGELOG heading.
+3. Full suite locally or on a worker. Both must pass before release.
+4. `node mr.mjs upgrade`, then `mr verify`. There must be no `"ok": false`.
+5. Merge `release/vX.Y` into `main` with `--no-ff`, then push `main` and `release/vX.Y`.
+6. Post a sanitized release notice to the Rapid Fire channel. No names, paths, hosts or IPs.
+7. Report the installed version separately from the repository version.
+
+Rollback: `mr rollback` restores the previous installed version. Every schema migration takes a pre-migration backup.
+
+## Monitoring
+
+- `mr fleet-monitor --interval 60` is a read-only live view of workers, leases, the browser hold, the auth watch and usage.
+- `mr verify`, `mr health` and `mr reconcile` check the installation and the database.
+- The daily briefing runs at 08:00 America/Detroit and goes to the channel.
+
+## Storage
+
+Audits are read-only. Delete or compress only regenerable outputs, and only after confirming they regenerate from
+lockfiles. Unique data needs verified recovery and owner approval. Git history rewrites need explicit owner
+authorization for each rewrite.

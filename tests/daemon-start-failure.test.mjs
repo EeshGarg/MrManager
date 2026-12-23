@@ -8,7 +8,7 @@ import {mkdtempSync, mkdirSync, writeFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 
-test('daemon start reports an unbindable port immediately with the reason', async () => {
+test('daemon start (fallback disabled) reports an unbindable port immediately with the reason', async () => {
   const root = mkdtempSync(join(tmpdir(), 'mr-ds-'))
   const sockets = new Set()
   const blocker = createServer(s => sockets.add(s))
@@ -16,7 +16,7 @@ test('daemon start reports an unbindable port immediately with the reason', asyn
   const port = blocker.address().port
   try {
     mkdirSync(join(root, 'config'), {recursive: true})
-    writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({port}))
+    writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({port, port_fallback: false}))
     const t0 = Date.now()
     const out = await new Promise((res, rej) => {
       import('node:child_process').then(({execFile}) => execFile(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, '..', 'mr.mjs'), 'daemon', 'start'],

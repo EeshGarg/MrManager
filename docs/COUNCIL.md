@@ -161,7 +161,7 @@ Other useful reads: `mr council --pool claude` (state, proposals, votes, transfe
 
 ## 7a. Compartment-safe deliberation (structured basis)
 
-Every project is restricted by default, and a restricted project takes part in the council under a stable pseudonym (`member-xxxxxxxx`). Its free-text statement and reason are never shown to other projects. To justify a plan without disclosing anything, attach a `basis` to a statement and/or proposal (`mr statement --basis '{"priority":"P1","workload":"regression"}'`, or the `basis` argument over MCP). A statement may be a basis alone.
+Every project is restricted by default, and a restricted project takes part in the council under a stable pseudonym (`member-xxxxxxxxxxxx`). Its free-text statement and reason are never shown to other projects. To justify a plan without disclosing anything, attach a `basis` to a statement and/or proposal (`mr statement --basis '{"priority":"P1","workload":"regression"}'`, or the `basis` argument over MCP). A statement may be a basis alone.
 
 All fields are optional and strictly bounded; unknown keys or any other value are rejected with `E_INVALID`:
 
