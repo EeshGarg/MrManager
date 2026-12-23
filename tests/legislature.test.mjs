@@ -112,7 +112,7 @@ test('unauthorized authority escalation is refused: self-weight changes, unknown
     assert.equal(a.code('legislature_propose', {...P(), weight: 1000, rep_session: a.reg.session}), 'E_INVALID')
     assert.equal(a.code('legislature_ballot', {rep_session: a.reg.session, session: sessionId(w.S), item: sessionId(w.S) + '#1', choice: 'yes', weight: 9}), 'E_INVALID')
     assert.equal(codeOf(() => w.sb.ownerCall(w.core, 'legislature_propose', {...P(), rep_session: 's'})), 'E_NOT_REGISTERED')
-    // a project approved after the roster froze cannot vote in that session
+    // a project enrolled after the roster froze (here: at open, because the agenda was filed) cannot vote in that session
     const {item} = rep(a)('legislature_propose', P())
     w.sb.setClock(w.S + 1)
     a.call('legislature_agenda')
@@ -203,7 +203,7 @@ test('network interruption: a representative offline over HTTP reconnects, reads
     sb.setClock(S + 600)
     const box = await b.call('legislature_inbox', {after: cursor})
     assert.equal(box.ok, true)
-    assert.deepEqual(box.data.events.map(e => e.event), ['agenda_published', 'ballot_window_open'])
+    assert.deepEqual(box.data.events.filter(e => e.session === sessionId(S)).map(e => e.event), ['agenda_published', 'ballot_window_open'])
     const bal = await b.call('legislature_ballot', {rep_session: b.rs, session: sessionId(S), item: prop.data.item, choice: 'yes'})
     assert.equal(bal.ok, true, JSON.stringify(bal.json))
     assert.deepEqual(bal.data.obligations.ballots_needed, [])
@@ -240,4 +240,31 @@ test('channel: only major and extraordinary results are published, as sanitized 
     assert.ok(major, 'passed major result published: ' + pub.join('\n---\n').slice(0, 2000))
     for (const s of [a.id, b.id, SECRET, a.dir]) assert.ok(!pub.join('').includes(s), 'published ' + s)
   } finally { await sb.cleanup() }
+})
+test('constitution 4.2 with real enrollment: a repository enrolled after open but before the first record is seated; one enrolled after is not', async () => {
+  const w = await world()
+  try {
+    const [a] = w.ps
+    const sid = sessionId(w.S), CAP = {compute: 'available', surplus_deficit: 'balanced', bottleneck: 'none'}
+    w.sb.setClock(w.S + 1)
+    assert.equal(a.call('legislature_session', {session: sid}).roster_frozen, false)
+    w.sb.setClock(w.S + 20)
+    const early = w.sb.project(w.core, 'seatedlate')                  // enrolls after open, before any record
+    w.sb.setClock(w.S + 30)
+    assert.equal(rep(a)('legislature_ack', {session: sid, capacity: CAP}).recorded, true)
+    const v = w.sb.ownerCall(w.core, 'legislature_session', {session: sid})
+    assert.equal(v.roster_frozen, true); assert.equal(v.roster_freeze_trigger, 'acknowledgment'); assert.equal(v.roster_frozen_at, w.S + 30)
+    assert.ok(v.roster.some(m => m.id === early.id)); assert.equal(v.roster_heads, 6)
+    w.sb.setClock(w.S + 40)
+    const late = w.sb.project(w.core, 'enrolledafter')               // enrolls after the first record
+    assert.equal(late.code('legislature_ack', {rep_session: late.reg.session, session: sid, capacity: CAP}), 'E_FORBIDDEN')
+    assert.equal(rep(early)('legislature_ack', {session: sid, capacity: CAP}).recorded, true)
+    w.sb.setClock(w.S + 780)
+    const fin = w.sb.ownerCall(w.core, 'legislature_session', {session: sid})
+    assert.equal(fin.status, 'closed')
+    assert.ok(fin.attendance.find(x => x.id === early.id).present)
+    assert.ok(!fin.attendance.some(x => x.id === late.id))
+    assert.ok(!fin.missed.some(m => m.actor === late.id))
+    assert.equal(w.sb.ownerCall(w.core, 'legislature_verify').ok, true)
+  } finally { await w.sb.cleanup() }
 })

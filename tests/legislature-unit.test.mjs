@@ -11,9 +11,9 @@ import {check} from '../lib/schema.mjs'
 const DAY0 = Date.UTC(2026, 11, 23) / 1000          // 2026-12-23T00:00Z
 const RULES_JSON = JSON.parse(readFileSync(new URL('../lib/constitution-rules.json', import.meta.url), 'utf8'))
 
-function world({n = 5, weights = [], review, onPublicResult, startedAt = 0, evidence = {}} = {}) {
-  const db = new DatabaseSync(':memory:')
-  db.exec(MIGRATION_SQL)
+function world({n = 5, weights = [], review, onPublicResult, startedAt = 0, evidence = {}, db: shared} = {}) {
+  const db = shared ?? new DatabaseSync(':memory:')
+  if (!shared) db.exec(MIGRATION_SQL)
   let clock = DAY0 + 10
   const now = () => clock
   const tx = fn => { if (db.isTransaction) return fn(); db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r } catch (e) { db.exec('ROLLBACK'); throw e } }
@@ -208,7 +208,8 @@ test('escalation: 2/3 + 2/3 opens an extraordinary major session at once; it doe
   assert.match(xid, /^2026-12-23T00:28Z\/extraordinary-1$/)
   const xo = rec(w.db, 'session_open').find(o => o.session === xid).body
   assert.equal(xo.opened_at, S + 780); assert.equal(xo.ballot_open_at, S + 780 + 300); assert.equal(xo.close_at, S + 780 + 600)
-  assert.equal(xo.roster_heads, 5)
+  const xf = rec(w.db, 'roster_freeze').find(r => r.session === xid).body
+  assert.deepEqual([xf.roster_heads, xf.trigger, xf.frozen_at], [5, 'proposal', S + 780])   // its subject is on the agenda at open
   assert.equal(w.code(() => w.as('rep2')('legislature_escalate', {session: xid, rationale: 'again', subject: P()})), 'E_INVALID')   // only minis escalate
   const inbox = w.as('rep5')('legislature_inbox', {})
   assert.ok(inbox.events.some(e => e.session === xid && e.event === 'agenda_published' && /extraordinary/.test(e.notice)))
@@ -330,12 +331,13 @@ test('hash chain: verify passes, UPDATE and DELETE are refused by triggers, tamp
   const r1 = w.db.prepare('SELECT * FROM leg_records WHERE seq=1').get()
   assert.equal(r1.prev_hash, GENESIS); assert.equal(rowHash(GENESIS, {...r1, body: JSON.parse(r1.body)}), r1.hash)
   // an operator with file access drops the triggers and edits a record: verify names the record
+  const r1o = JSON.parse(r1.body).opened_at
   w.db.exec('DROP TRIGGER leg_records_no_update; DROP TRIGGER leg_records_no_delete')
   assert.equal(w.L.verify().ok, false)
-  w.db.exec(`UPDATE leg_records SET body=json_set(body,'$.roster_heads',99) WHERE seq=1`)
+  w.db.exec(`UPDATE leg_records SET body=json_set(body,'$.opened_at',99) WHERE seq=1`)
   const bad = w.L.verify()
   assert.equal(bad.first_bad_seq, 1); assert.match(bad.problem, /hash mismatch/)
-  w.db.exec(`UPDATE leg_records SET body=json_set(body,'$.roster_heads',5) WHERE seq=1`)
+  w.db.exec(`UPDATE leg_records SET body=json_set(body,'$.opened_at',${r1o}) WHERE seq=1`)
   w.db.exec('DELETE FROM leg_records WHERE seq=2')
   assert.match(w.L.verify().problem, /sequence gap/)
   assert.equal(canonical({b: 1, a: [1, {d: 2, c: 3}]}), '{"a":[1,{"c":3,"d":2}],"b":1}')
@@ -402,4 +404,79 @@ test('default constitutional review: decision kinds mapped, independent reviewer
   w.set(S + 3600 + 780); w.tick()
   const r2 = rec(w.db, 'result').find(r => r.item === r1.ratification_item).body
   assert.equal(r2.outcome, 'passed'); assert.equal(r2.review.ok, true); assert.equal(r2.decision.status, 'ratified_pending_owner_approval')
+})
+test('constitution 4.2: the roster freezes at the first recorded proposal, ballot, acknowledgment or motion, not at open', () => {
+  const CAP = {compute: 'available', surplus_deficit: 'balanced', bottleneck: 'none'}
+  const r5 = Object.fromEntries(['rep1', 'rep2', 'rep3', 'rep4', 'rep5'].map(id => [id, {weight: 10}]))
+  const w = world()
+  // no agenda: open does not freeze
+  const S = DAY0 + 900, sid = sessionId(S)
+  w.set(S + 1); w.tick()
+  assert.equal(rec(w.db, 'roster_freeze').filter(r => r.session === sid).length, 0)
+  assert.equal(w.L.sessionView(sid).roster_frozen, false)
+  // rep6 enrolls after open but before the first record: seated
+  w.setRoster({...r5, rep6: {weight: 30}})
+  w.set(S + 60); w.as('rep1')('legislature_ack', {session: sid, capacity: CAP})
+  const f = rec(w.db, 'roster_freeze').find(r => r.session === sid)
+  assert.deepEqual([f.body.trigger, f.body.frozen_at, f.body.roster_heads, f.body.roster_weight], ['acknowledgment', S + 60, 6, 80])
+  assert.ok(f.seq > rec(w.db, 'session_open').find(r => r.session === sid).seq)
+  w.as('rep6')('legislature_ack', {session: sid, capacity: CAP})
+  // rep7 enrolls after the first record: not seated; weights stay as frozen
+  w.setRoster({...r5, rep6: {weight: 999}, rep7: {weight: 10}})
+  assert.equal(w.code(() => w.as('rep7')('legislature_ack', {session: sid, capacity: CAP})), 'E_FORBIDDEN')
+  assert.equal(w.L.sessionView(sid).roster.find(m => m.id === 'rep6').weight, 30)
+  w.set(S + 780); w.tick()
+  const att = rec(w.db, 'session_close').find(c => c.session === sid).body.attendance
+  assert.deepEqual(att.map(a => a.id), ['rep1', 'rep2', 'rep3', 'rep4', 'rep5', 'rep6'])
+  assert.ok(!rec(w.db, 'missed').some(m => m.actor === 'rep7'))
+  assert.equal(rec(w.db, 'roster_freeze').filter(r => r.session === sid).length, 1, 'frozen exactly once')
+  // a failed call does not freeze: rep7 (not eligible) is refused and no freeze is left behind
+  const S2 = S + 900, sid2 = sessionId(S2)
+  w.setRoster(r5)
+  w.set(S2 + 1); w.tick()
+  assert.equal(w.code(() => w.as('rep7')('legislature_ack', {session: sid2, capacity: CAP})), 'E_FORBIDDEN')
+  assert.equal(rec(w.db, 'roster_freeze').filter(r => r.session === sid2).length, 0)
+  // no records before close: frozen at close with the roster eligible then
+  w.setRoster({rep1: {weight: 10}, rep2: {weight: 10}})
+  w.set(S2 + 780); w.tick()
+  const f2 = rec(w.db, 'roster_freeze').find(r => r.session === sid2).body
+  assert.deepEqual([f2.trigger, f2.frozen_at, f2.roster_heads], ['close', S2 + 780, 2])
+  assert.equal(rec(w.db, 'missed').filter(m => m.session === sid2).length, 2)
+  // a filed agenda is part of the session's record when it opens: frozen at open
+  const S3 = S2 + 900, sid3 = sessionId(S3)
+  w.set(S3 - 100); w.as('rep1')('legislature_propose', P({target: sid3}))
+  w.set(S3 + 1); w.tick()
+  assert.deepEqual([rec(w.db, 'roster_freeze').find(r => r.session === sid3).body.trigger, rec(w.db, 'roster_freeze').find(r => r.session === sid3).body.roster_heads], ['proposal', 2])
+  w.setRoster(r5)
+  w.set(S3 + 480)
+  assert.equal(w.code(() => w.as('rep3')('legislature_ballot', {session: sid3, item: sid3 + '#1', choice: 'yes'})), 'E_FORBIDDEN')
+  // an escalation motion is the first record of a mini with no agenda
+  const S4 = S3 + 1800, sid4 = sessionId(S4)
+  w.set(S4 + 1); w.tick()
+  w.as('rep2')('legislature_escalate', {session: sid4, rationale: 'needs a major decision', subject: P()})
+  assert.equal(rec(w.db, 'roster_freeze').find(r => r.session === sid4).body.trigger, 'motion')
+  assert.equal(w.L.verify().ok, true)
+})
+
+test('the freeze survives a restart: a new engine on the same records keeps the frozen roster and freezes unfrozen sessions at close', () => {
+  const CAP = {compute: 'available', surplus_deficit: 'balanced', bottleneck: 'none'}
+  const w = world({n: 3})
+  const S = DAY0 + 900, sid = sessionId(S)
+  w.set(S + 1); w.tick()
+  w.as('rep1')('legislature_ack', {session: sid, capacity: CAP})
+  // restart: a second engine over the same database, with a larger eligible roster
+  const w2 = world({n: 6, db: w.db, startedAt: S + 100})
+  w2.set(S + 200)
+  assert.equal(w2.code(() => w2.as('rep5')('legislature_ack', {session: sid, capacity: CAP})), 'E_FORBIDDEN')
+  w2.as('rep2')('legislature_ack', {session: sid, capacity: CAP})
+  w2.set(S + 780); w2.tick()
+  assert.deepEqual(rec(w.db, 'session_close').find(c => c.session === sid).body.attendance.map(a => a.id), ['rep1', 'rep2', 'rep3'])
+  // a session opened before the restart with no records freezes at close under the new engine
+  const S2 = S + 900, sid2 = sessionId(S2)
+  w2.set(S2 + 1); w2.tick()
+  const w3 = world({n: 4, db: w.db})
+  w3.set(S2 + 780); w3.tick()
+  const f = rec(w.db, 'roster_freeze').find(r => r.session === sid2).body
+  assert.deepEqual([f.trigger, f.roster_heads], ['close', 4])
+  assert.equal(w3.L.verify().ok, true)
 })
