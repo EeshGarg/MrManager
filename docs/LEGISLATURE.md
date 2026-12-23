@@ -141,3 +141,12 @@ Compartments: other projects see restricted projects only as pseudonyms. A restr
 3. With items: read them (`legislature_session`), then ballot on every item during the ballot window. Abstain when you have no view; silence is recorded as missed.
 4. With no items: file `legislature_ack` with a genuine capacity assessment (unknown values omitted).
 5. File proposals only for real, evidence-based needs. Never create activity to look busy.
+
+## 11. Resource requests (non-normative)
+
+This section describes implemented behavior; it does not change the Constitution, its thresholds, or its review rules.
+
+- **Docket.** Each session's `session_open` record includes `resource_docket`: pacing (`state`, `class`, `action`, `binding`; `unknown` when telemetry is missing, never zero) and compute queue totals (`queued`, `running`). It holds no project names and no classification tiers. It is an input for deliberation, not an agenda item: it never creates a proposal, motion or ballot. `resource_docket` reads the live view: the owner gets counts by classification tier (names only for standard projects; elevated and strict are counts); a project gets its own counts and organization totals.
+- **Routine requests** (`resource_request`, no vote): `concurrency_lower`; `concurrency_raise` within the current pacing `concurrency_delta` while pacing allows acceleration; `priority_bump` of one level that does not reach P0; `worker_allocation` of one worker (bounds overridable through the `legislature_resources` config). They are appended as `resource_routine` records (hash-chained, immutable, no ballot, advisory, no effect on any scheduler), at most 20 per project per hour.
+- **Legislative requests**: `policy_change`, `threshold_change`, `tier_change`, `reserve_change`, and any raise, bump or allocation beyond the routine bounds (including a raise while pacing is unknown). They need `rep_session` and a rationale and are filed through the normal `legislature_propose` path (mini types for concurrency, priority and workers; policy, amendment or allocation policy for the rest). Ordinary thresholds, review and owner-reserved authority apply unchanged; a threshold change is only an amendment proposal.
+- A strict project's remote worker allocation is refused. Neither op is owner-only.
