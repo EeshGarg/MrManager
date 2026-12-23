@@ -1,0 +1,63 @@
+# Changelog
+
+## 0.8.1 - 2026-12-22
+
+Fixes from a 34-case adversarial council suite (tests/council-adversarial.test.mjs, 85 tests total).
+- A 0-byte database, or a database with foreign tables and no schema version, now fails closed instead of being silently re-initialised.
+- Once any ballot exists, the ballot stays frozen even if the clock steps back inside the hour.
+- `additionalProperties:false` can no longer be bypassed with inherited names (constructor, toString).
+- Prototype names (valueOf and similar) no longer resolve as transfer request ids.
+- Knowledge export rows carry `final` (the hour has closed) and `source`, as MrsKnowledge requested.
+
+## 0.8.0 - 2026-12-22
+
+Rapid Fire staffing, hardware telemetry and coordination-channel tooling. Still advisory.
+- `staffing` (API, CLI and MCP): per-role admission advice for development, testing, sharpening, mrsk_historian and git_historian.
+  - Ceilings at 1x, 3x and 4x are 34, 102 and 136 per group. The owner's authorized level sits in `config.rapid_fire.authorized_level`.
+  - Advice is bounded by provider telemetry (5-hour and weekly windows independently), reserves, burn-rate forecast, expiring capacity and hardware limits.
+  - Stale telemetry holds staffing; unknown telemetry degrades it. A throughput regression steps staffing back, and growth comes in increments. A checkpoint warning precedes exhaustion.
+  - Outside the policy window (ends 2026-12-25 02:59 ET) staffing falls back to 1x. The holiday multiplier is informational only and never applied.
+- `hardware`: measured CPU load, memory and power state, cached for 30 s, with bounded backoff on the power probe. A summary appears in `status`.
+- `lib/channel.mjs`: atomic, never-overwriting publishing with unique IDs and UTC names; a sanitizer that blocks tokens, keys, emails, user-profile paths and private keys; and a deterministic reader. The reader's cursor is a seen-set, so same-second messages are never skipped.
+- 51 automated tests: core integration plus the staffing, hardware and channel suites.
+
+## 0.7.1 - 2026-12-22
+
+Security and reliability fixes from an independent review.
+- The `shutdown` operation was declared but had no handler, so every stop fell back to a hard kill after 10 s. Daemons now stop gracefully.
+- An enrollment token can no longer rotate an existing project key; doing so allowed any local holder to take over a project. Rotation now needs the owner: `mr approve <project> --rotate`. Concurrent first starts get `KEY_EXISTS` and pick up the key the other session wrote.
+- Idempotency keys are bound to the operation and its arguments, and are recorded in the same transaction as the mutation.
+- Backups use `VACUUM INTO`, which includes committed WAL content, so rollback cannot lose recent writes. A failed rollback now restarts the daemon.
+- Register accepts only absolute local drive paths; UNC and relative paths are rejected.
+- The daemon binds its port before touching state, so a losing second instance writes nothing.
+- MCP keeps a heartbeat running while pending, so approval takes effect without agent action. It re-registers on E_AUTH and E_NOT_REGISTERED, rejects non-object arguments, and sanitizes idempotency keys.
+- Each project may open at most 20 transfer requests per hour. The roster is capped at the 100 most recently active projects. `report` checks pool membership. Uninstall refuses to run when data or configuration overlaps the application folder.
+
+## 0.7.0 - 2026-12-22
+
+Canonical installation, startup, registration and onboarding. Still advisory: nothing is enforced.
+
+- Canonical per-user paths: application `%LOCALAPPDATA%\Programs\MrManager` (versioned, `current` junction), configuration
+  `%APPDATA%\MrManager`, cache `%LOCALAPPDATA%\MrManager\Cache`, operational data `<Desktop known folder>\projects\MrManager data`.
+- Installer: `install`, `upgrade`, `uninstall` (keeps configuration and data), `repair`, `verify`/`doctor`, `rollback`, `migrate`.
+- `mr` and `mrmanager` aliases (cmd, PowerShell, sh) on the user PATH; HKCU Run autostart through headless conhost; single daemon instance.
+- Credentials (owner, enrollment, per-project keys) are protected with Windows DPAPI; the daemon stores only SHA-256 hashes.
+- Versioned API `/v1/<operation>` with typed schemas, deterministic error codes, request IDs, idempotency keys,
+  rate limiting, bounded requests and responses, audit log, and capability and version discovery.
+- `discovery.json` in `%LOCALAPPDATA%\MrManager` (no secrets).
+- Registration by Git identity (one project across worktrees), with the statuses REGISTERED, PENDING_APPROVAL, QUEUED, DENIED and DEGRADED.
+  The owner approves a root, and repositories under it are approved automatically.
+- The MCP server registers itself, sends a heartbeat every 60 s and deregisters on exit. Owner operations are never exposed over MCP.
+- Councils per provider pool (claude, codex) with dynamic rosters. The roster stays open until the first proposal, vote or request.
+  A passed plan governs the next full hour and carries over. Statements are capped at 150 words. Markdown and JSON transcripts go to the data folder.
+- Transfer lifecycle: REQUEST, COUNTEROFFER, ACCEPT, REJECT, CANCEL, EXPIRE. No debt, no transfers across pools, floors protected.
+- Telemetry: Claude reuses the existing monitor (cache file plus the owner's reader, run by the daemon only).
+  Codex reads the rate_limits that Codex logs locally. Account-level measurements are never attributed to one repository.
+- Checkpoints, self-reported economics, and a private knowledge export (format `mrmanager.knowledge.v1`).
+
+Breaking changes from 0.6: the API moved to `/v1`, the default port changed to 48740, and `owner.json` was replaced by
+the canonical configuration. A winning plan now governs the following hour instead of the remainder of the current one.
+
+## 0.6.0
+
+Advisory prototype: monitor, hourly dual-majority council, transfers, and CLI, API and MCP.
