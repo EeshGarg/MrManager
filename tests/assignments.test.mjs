@@ -239,6 +239,16 @@ test('owner ops are owner-only and never on MCP; assignment ops are registered',
   assert.equal(code(() => w.h.assignment_list({kind: 'enroll', project: null}, {})), 'E_FORBIDDEN')
 })
 
+test('structured formats are enforced in code (schema stays generator-friendly)', () => {
+  const w = fresh(); ready(w)
+  for (const bad of [{repo: 'no-slash'}, {base_commit: 'xyz'}, {repo: 'a/b/c'}]) assert.equal(code(() => w.h.assignment_create(P1, base(bad))), 'E_INVALID', JSON.stringify(bad))
+  const id = w.h.assignment_create(P1, base()).assignment.id
+  assert.equal(code(() => w.h.assignment_get(P1, {id: 'duet'})), 'E_INVALID')
+  assert.equal(code(() => w.h.assignment_update(P1, {id, pr_refs: ['bad']})), 'E_INVALID')
+  assert.equal(code(() => w.h.assignment_update(P1, {id, result_commits: ['nothex!']})), 'E_INVALID')
+  assert.equal(code(() => w.h.provider_update(OWNER, {id: 'duet', repo_authorization: {repo: 'bad', level: 'read', evidence: 'x'}})), 'E_INVALID')
+})
+
 test('GitHub adapter is disabled by default and runs only through the injected executor', async () => {
   const calls = []
   const exec = async (file, args) => { calls.push([file, args]); return {code: 0, stdout: JSON.stringify({comments: [{body: 'hi'}]}), stderr: ''} }
