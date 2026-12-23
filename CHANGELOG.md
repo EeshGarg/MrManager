@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- AuthWatch: explicit validated `restore(saved)` on the breaker replaces the daemon's synthetic lockout-event replay. Persisted `state/authwatch.json` is now versioned (`version: 1`; unversioned legacy files still load if valid). A corrupt, malformed or unknown-version file fails safe to `open` with reason `restore_invalid`; restore never weakens an open breaker, preserves `tripped_at` and never auto-closes. Breaker semantics are otherwise unchanged.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).

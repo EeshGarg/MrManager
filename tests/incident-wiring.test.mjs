@@ -1,7 +1,7 @@
 // P0 incident wiring: schema v4 browser hold, authwatch circuit breaker (persisted), async dispatch, audit, status summary.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync, existsSync} from 'node:fs'
+import {readFileSync, writeFileSync, mkdirSync, existsSync} from 'node:fs'
 import {join} from 'node:path'
 import {sandbox} from './helpers/sandbox.mjs'
 import {schemaVersion} from '../lib/store.mjs'
@@ -98,4 +98,23 @@ test('async ops work over HTTP; project keys cannot reset', async () => {
     assert.equal((await d.api(sb.owner, 'auth_watch_reset', {})).ok, true)   // closed -> unchanged
     assert.equal((await d.api(sb.owner, 'status')).data.browser_hold.on, true)
   } finally { await sb.cleanup() }
+})
+
+test('daemon restore: corrupted file, future version and legacy file are restored via restore() (fail-safe), file stays versioned', async () => {
+  for (const [content, want, reason] of [['{not json', 'open', 'restore_invalid'], [JSON.stringify({version: 99, state: 'closed'}), 'open', 'restore_invalid'],
+    [JSON.stringify({version: 1, state: 'half_open', reason: 'x', tripped_at: 5, half_open_at: 9}), 'half_open', 'x'],
+    [JSON.stringify({version: 1, state: 'closed', reason: null, tripped_at: null, half_open_at: null}), 'closed', null]]) {
+    const sb = await sandbox({tag: 'mr-inc-'})
+    try {
+      const file = join(sb.paths.state, 'authwatch.json')
+      mkdirSync(sb.paths.state, {recursive: true}); writeFileSync(file, content)
+      const core = sb.core({authProbe: probeFor({events: []})})
+      assert.equal(core.authState().state, want); assert.equal(core.authState().reason, reason)
+      assert.equal(sb.ownerCall(core, 'status').browser_hold.on, true)
+      const disk = JSON.parse(readFileSync(file, 'utf8'))
+      assert.equal(disk.version, 1); assert.equal(disk.state, want)
+      await core.pollAuth()
+      assert.equal(core.authState().state, want, 'a clean poll never closes a restored breaker')
+    } finally { await sb.cleanup() }
+  }
 })
