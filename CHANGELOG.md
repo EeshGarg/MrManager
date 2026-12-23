@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.1 - 2026-12-22
+
+Fixes from a 34-case adversarial council suite (tests/council-adversarial.test.mjs, 85 tests total).
+- A 0-byte database, or a database with foreign tables and no schema version, now fails closed instead of being silently re-initialised.
+- Once any ballot exists, the ballot stays frozen even if the clock steps back inside the hour.
+- `additionalProperties:false` can no longer be bypassed with inherited names (constructor, toString).
+- Prototype names (valueOf and similar) no longer resolve as transfer request ids.
+- Knowledge export rows carry `final` (the hour has closed) and `source`, as MrsKnowledge requested.
+
 ## 0.8.0 - 2026-12-22
 
 Rapid Fire staffing, hardware telemetry and coordination-channel tooling. Still advisory.

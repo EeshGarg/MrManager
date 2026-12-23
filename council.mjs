@@ -74,12 +74,13 @@ export function apply(s, actor, op, a, now) {
   check(a.epoch === s.epoch && s.epoch === Math.floor(now / 3600), 'stale epoch', 'E_STALE_EPOCH')
   const stage = phase(now)
   if (op === 'statement') {
-    check(stage !== 'vote', 'statements close at minute 40', 'E_PHASE')
+    check(stage !== 'vote' && !Object.keys(s.votes).length, 'statements close at minute 40', 'E_PHASE')
     const st = Object.fromEntries(STATEMENT_FIELDS.filter(k => a[k] !== undefined).map(k => [k, String(a[k])]))
     check(Object.keys(st).length && statementWords(st) <= MAX_WORDS, 'statement must be 1-150 words in total')
     s.statements[actor] = {...st, stage, at: now}
   } else if (op === 'propose') {
-    check(stage !== 'vote', 'ballot frozen', 'E_PHASE')
+    // Once any ballot exists the ballot stays frozen, even if the clock steps back inside the hour.
+    check(stage !== 'vote' && !Object.keys(s.votes).length, 'ballot frozen', 'E_PHASE')
     check(validShares(roster, a.shares), 'invalid allocation: every roster project, integer >= floor, total 100')
     check(typeof a.reason === 'string' && words(a.reason) >= 1 && words(a.reason) <= MAX_WORDS && a.reason.length <= 1600, 'reason must be 1-150 words')
     const rows = s.proposals[actor] ??= []
@@ -111,7 +112,7 @@ export function apply(s, actor, op, a, now) {
     s.requests[id] = {from: a.from, to: actor, points: a.points, note: a.note ?? null, status: 'REQUESTED', at: now}
     return {id}
   } else if (op === 'respond') {
-    const r = s.requests[a.id]
+    const r = Object.hasOwn(s.requests, a.id) ? s.requests[a.id] : undefined
     check(r, 'unknown request', 'E_NOT_FOUND')
     // v0.6 compatibility: {id, points} with 0 = reject.
     const action = a.action ?? (a.points ? 'ACCEPT' : 'REJECT')
@@ -135,7 +136,7 @@ export function apply(s, actor, op, a, now) {
     } else check(false, 'request is closed', 'E_CONFLICT')
     r.closedAt = now
   } else if (op === 'cancel') {
-    const r = s.requests[a.id]
+    const r = Object.hasOwn(s.requests, a.id) ? s.requests[a.id] : undefined
     check(r && r.to === actor && ['REQUESTED', 'COUNTERED'].includes(r.status), 'only the requester can cancel an open request', 'E_CONFLICT')
     Object.assign(r, {status: 'CANCELLED', closedAt: now})
   } else check(false, 'unknown operation', 'E_UNSUPPORTED')
