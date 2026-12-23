@@ -130,3 +130,14 @@ Three tracks, each with its own branch namespace:
 - Commit counts, line counts, and allowance usage are not productivity measures. Never report them as standalone
   productivity.
 - Report test results exactly, including failures.
+
+## 12. Knowledge authorization doctrine (permanent)
+
+- Read-only is an operation permission, not a classification clearance. A credential that may read does not thereby see every project's knowledge.
+- Default-deny: every project is a protected compartment. Another project may identify it only after the owner marks it `public`; otherwise it appears solely as a stable opaque pseudonym with no path, name, remote, statement text or purpose.
+- Access to a compartment needs an explicit grant from its originating project. Grants are project-scoped, expire, can be revoked and are audited. Never adopt a machine-wide or otherwise overprivileged credential for convenience.
+- A shared organizational compartment holds only contributions a project deliberately published and the owner approved. Eligible public knowledge is discoverable without restriction.
+- Classification survives derivation: summaries, embeddings, indexes, logs, reports and history carry the classification of their source.
+- Compartment existence must not leak through search results, metadata, ordering or error messages: a foreign resource answers exactly like a nonexistent one (`E_NOT_FOUND`).
+- Administrative authority is not knowledge clearance. The owner token never doubles as a knowledge credential and is never exported to another service.
+- Regression tests: `tests/compartments.test.mjs`. Any new operation must be covered by its leak scan.

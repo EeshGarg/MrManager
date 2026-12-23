@@ -49,7 +49,8 @@ export function raw(port, {method = 'POST', path = '/v1/version', headers = {}, 
   })
 }
 
-export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-'} = {}) {
+// disclosure: legacy suites run with every project public (they address each other by real id); tests/compartments.test.mjs passes 'restricted'.
+export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public'} = {}) {
   const root = mkdtempSync(join(tmpdir(), tag))
   const home = join(root, 'home'), clockFile = join(root, 'clock')
   const owner = newToken(), enroll = newToken()
@@ -60,7 +61,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-'} = 
   writeFileSync(join(root, 'config', 'paths.json'), JSON.stringify({data: join(root, 'data')}))
   writeFileSync(join(root, 'config', 'auth.json'), JSON.stringify({owner: hashToken(owner), enroll: hashToken(enroll)}))
   writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({
-    port, approval: {auto_approve_under: [join(root, 'repos')]}, council,
+    port, approval: {auto_approve_under: [join(root, 'repos')]}, council, compartments: {default_disclosure: disclosure},
     telemetry: {claude: {reader: null, cache: join(home, '.claude', 'state', 'usage.json')}, codex: {sessions: join(root, 'codex')}, ...telemetry}}))
   writeFileSync(clockFile, String(T0 + DEBATE))
   const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', MR_TEST_CLOCK_FILE: clockFile, MR_HOME_OVERRIDE: home,
@@ -74,7 +75,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-'} = 
     setClock: t => writeFileSync(clockFile, String(t)),
     hour: (h, sec = DEBATE) => sb.setClock(T0 + h * HOUR + sec),
     epoch: (h = 0) => T0 / HOUR + h,
-    core() { const c = createCore(paths, env); cores.push(c); return c },
+    core(opts) { const c = createCore(paths, env, opts); cores.push(c); return c },
     closeCore(c) { c.close(); cores.splice(cores.indexOf(c), 1) },
     git(cwd, ...a) { return execFileSync('git', ['-C', cwd, ...a], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']}) },
     repo(name, base = 'repos', {commit = false} = {}) {

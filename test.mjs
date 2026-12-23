@@ -99,7 +99,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   setClock(T0 + 10)
   const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', MR_TEST_CLOCK_FILE: clock, MR_HOME_OVERRIDE: home}
   mkdirSync(join(root, 'config'), {recursive: true})
-  writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({port, approval: {auto_approve_under: [join(root, 'repos')]}, telemetry: {claude: {reader: null}, codex: {}}}))
+  writeFileSync(join(root, 'config', 'config.json'), JSON.stringify({port, approval: {auto_approve_under: [join(root, 'repos')]}, compartments: {default_disclosure: 'public'}, telemetry: {claude: {reader: null}, codex: {}}}))
   mkdirSync(join(home, '.claude', 'state'), {recursive: true})
   writeFileSync(join(home, '.claude', 'state', 'usage.json'), JSON.stringify({updated_at: T0, windows: {five_hour: {used_percentage: 20, captured_at: T0, resets_at: T0 + 9000}, seven_day: {used_percentage: 30, captured_at: T0, resets_at: T0 + 400000}}}))
   const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore']})
