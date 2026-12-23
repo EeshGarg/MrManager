@@ -1,7 +1,7 @@
 {
   "schema": "mrm-constitution-rules/1",
-  "version": "0.1.0-draft",
-  "status": "draft_pending_owner_approval",
+  "version": "1.0.0",
+  "status": "owner_approved",
   "note": "Single source of truth for legislative mechanics. The human-readable constitution (docs/CONSTITUTION.md) must state exactly these values; tests enforce that. Operational requirements apply now; newly created constitutional powers are not authoritative until the owner approves this draft.",
   "cadence": {
     "timezone": "UTC",
