@@ -3,6 +3,9 @@
 ## Unreleased
 
 - Pacing policy: new owner config keys `pacing.seven_day_mode` (`pace` default, or `lead`) and `pacing.seven_day_hard_stop` (default 97, percent of the weekly window actually used). In `lead` mode the 5-hour window steers and a weekly projection above 100% alone no longer decelerates or pauses; actual weekly use at or above the hard stop pauses new work in every mode, with no acceleration within 5 points of it. Advisory only; documented in `docs/REPORTING.md` 7b.
+- Coordinator memory rule (owner): on the coordinator, local lease admission keeps 30% of RAM free (at most 70% in use) while the worker machines have room. The 90% ceiling (10% reserve) applies only when every configured MrLAN worker is verifiably out of room (measured with no admissible slot) or outside its availability window; unknown, stale or missing worker telemetry keeps the strict 70%. `cfg.role: "worker"` keeps the 90% rule. `leases.coordinatorReserve`, `reserveFor(total, fraction)` (never below 10%); `lease_list` reports `effective_reserve_fraction`. Offload sends keep the 10% reserve, since sending is what relieves the coordinator.
+- Fix: `mr fleet-run` admitted jobs against the 2 GiB floor only, because the status snapshot dropped the worker's total memory and the 10% reserve was computed from 0. The total is now passed through, and a missing total is refused as `memory_unknown`.
+- Fix: a database error while recording a finished scheduler dispatch could surface as an unhandled promise rejection and stop the daemon, leaving the item `dispatching`. It is now caught, and the item goes back to the queue with `last_error: settle_failed`.
 
 ## 0.15.0 - 2026-12-23
 
