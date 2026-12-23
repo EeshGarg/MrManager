@@ -59,7 +59,7 @@ function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * 
 }
 
 test('migration 10 creates the queue and the schema version is 10', () => {
-  assert.equal(SCHEMA_VERSION, 11)
+  assert.equal(SCHEMA_VERSION, 12)
   const w = world()
   const cols = w.db.prepare('PRAGMA table_info(compute_queue)').all().map(c => c.name)
   for (const k of ['id', 'project', 'repo_ref', 'job_kind', 'priority', 'state', 'attempts', 'max_attempts', 'not_before', 'worker', 'snapshot_id', 'created', 'updated', 'last_error']) assert.ok(cols.includes(k), k)
@@ -367,4 +367,18 @@ test('classification tiers: strict is never dispatched; elevated only with eleva
   assert.equal((await w.go()).dispatched.length, 1)
   w = world({workers: {bessie: 40000}, tiers: {alpha: 'standard'}}); w.on(); w.enq('alpha')
   assert.equal((await w.go()).dispatched.length, 1)
+})
+
+test('compute_enqueue refuses projects the scheduler can never dispatch (strict; elevated without elevated_auto)', () => {
+  const mk = (tiers, c = cfgOf()) => { const w = world({c, workers: {bessie: 40000}, tiers}); const h = C.createHandlers({db: w.db, cfg: w.cfg, now: () => w.T, sched: w.sched, tierOf: id => tiers[id] ?? 'standard'}); return {w, h} }
+  let {w, h} = mk({alpha: 'strict'})
+  assert.throws(() => h.compute_enqueue(w.ctx('alpha'), {repo_ref: 'main', job_kind: 'test'}), e => e.code === 'E_FORBIDDEN' && /tier_strict/.test(e.message))
+  assert.equal(w.db.prepare('SELECT COUNT(*) n FROM compute_queue').get().n, 0, 'nothing is queued')
+  ;({w, h} = mk({alpha: 'elevated'}))
+  assert.throws(() => h.compute_enqueue(w.ctx('alpha'), {repo_ref: 'main', job_kind: 'test'}), e => e.code === 'E_FORBIDDEN' && /elevated_auto/.test(e.message))
+  const c = cfgOf(); c.mrlan.projects.alpha.elevated_auto = true
+  ;({w, h} = mk({alpha: 'elevated'}, c))
+  assert.equal(h.compute_enqueue(w.ctx('alpha'), {repo_ref: 'main', job_kind: 'test'}).ok, true, 'elevated with the opt-in may queue')
+  ;({w, h} = mk({}))
+  assert.equal(h.compute_enqueue(w.ctx('alpha'), {repo_ref: 'main', job_kind: 'test'}).ok, true)
 })
