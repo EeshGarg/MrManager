@@ -402,9 +402,33 @@ test('acquireLease rejects an expired snapshot', async () => {
 })
 
 test('capacity is conservative: leased resources are subtracted from probed availability (may double count)', () => {
-  const c = M.normalizeConfig(mkcfg({}, {max_jobs: 5})), w = {name: 'big', reachable: true, last_seen: T, cpu_visible: 48, mem_available: 40000, cpu_load: 0, disk_free: 60000}
+  const c = M.normalizeConfig(mkcfg({}, {max_jobs: 5})), w = {name: 'big', reachable: true, last_seen: T, cpu_visible: 48, mem_available: 40000, mem_total: 57000, cpu_load: 0, disk_free: 60000}
   const free = M.capacity(w, c, {n: 0, cpus: 0, mem: 0}, T), held = M.capacity(w, c, {n: 1, cpus: 4, mem: 4096}, T)
   assert.equal(held.cpus, free.cpus - 4); assert.equal(held.mem_mb, free.mem_mb - 4096)
+})
+
+test('capacity: unknown or inconsistent total memory is unknown capacity, never a 2 GiB-only reserve', () => {
+  const c = M.normalizeConfig(mkcfg({}, {max_jobs: 5})), none = {n: 0, cpus: 0, mem: 0}
+  const w = {name: 'big', reachable: true, last_seen: T, cpu_visible: 48, mem_available: 40000, mem_total: 57000, cpu_load: 0, disk_free: 60000}
+  assert.equal(M.capacity(w, c, none, T).mem_mb, 40000 - 5700)               // 10% of 57000 reserved
+  assert.equal(M.capacity({...w, mem_total: null}, c, none, T).slots, 0)
+  assert.equal(M.capacity({...w, mem_total: 30000}, c, none, T).slots, 0)    // available > total: not a real measurement
+  assert.equal(M.capacity({...w, last_seen: T + 50}, c, none, T).slots, 0)   // last_seen in the future (clock stepped back): stale
+})
+
+test('capacity: a probe without TotalMiB is unknown_capacity', async () => {
+  const db = mkdb(), cfg = mkcfg()
+  await probed(db, cfg, {big: JSON.stringify({LogicalProcessors: 48, CpuLoadPercent: 0, AvailableMiB: 40000, DiskFreeGiB: 60}), small: status()})
+  assert.equal(M.workerView(db, cfg, 'big', T).state, 'unknown_capacity')
+  assert.equal(M.workerView(db, cfg, 'big', T).admissible_slots, 0)
+})
+
+test('volume free-space floors can be raised by config, never lowered', () => {
+  const c = M.normalizeConfig(mkcfg({}, {volumes: [
+    {id: 'N', root: 'X:\\work', media: 'nvme', min_free_gib: 0, dirs: ['jobs']}, {id: 'H', root: 'Y:\\work', media: 'hdd', min_free_gib: 2, dirs: ['archives']},
+    {id: 'M', root: 'Z:\\work', media: 'nvme', min_free_gib: 40, dirs: ['jobs']}]}))
+  const v = Object.fromEntries(c.workers.big.volumes.map(x => [x.id, x.min_free_gib]))
+  assert.deepEqual(v, {N: 25, H: 10, M: 40})
 })
 
 // ---- owner schedule: Precision 08:00-22:00 America/Detroit, Bessie 24/7 ----

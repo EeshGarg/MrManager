@@ -41,6 +41,7 @@ test('refusals: nothing is sent or run', async () => {
     [{now: CLOSE}, 'window_closing'],
     [{mem: 4000}, 'insufficient_memory'],
     [{mem: 2048 + 3072 - 1}, 'insufficient_memory'],
+    [{mem: 8000}, 'insufficient_memory'],   // above the 2 GiB floor + budget but below 10% of TotalMiB 57000 (5700) + budget
     [{projects: []}, 'project_not_registered'],
     [{projects: [{id: 'alpha', status: 'PENDING'}]}, 'project_not_registered'],
     [{probeCode: 1}, 'telemetry_unavailable'],
@@ -60,10 +61,15 @@ test('refusals: nothing is sent or run', async () => {
 test('unknown memory is a refusal, not zero load', async () => {
   assert.equal(checkMemory({mem_available: null}, 'test').reason, 'memory_unknown')
   assert.equal(checkMemory(null, 'test').reason, 'memory_unknown')
-  assert.equal(checkMemory({mem_available: 5120}, 'test').ok, true)
-  assert.equal(checkMemory({mem_available: 5119}, 'test').ok, false)
-  assert.equal(checkMemory({mem_available: 2048 + 512}, 'smoke').ok, true)
-  assert.equal(checkMemory({mem_available: 6000}, 'test', 4096).ok, false, 'a raised reserve is honored')
+  // an unknown TOTAL is also a refusal: the 10% reserve cannot be computed from it (it was once treated as a 0-sized reserve)
+  assert.equal(checkMemory({mem_available: 60000}, 'test').reason, 'memory_unknown')
+  // 16 GiB machine: 10% is below the 2 GiB floor, so the floor governs
+  assert.equal(checkMemory({mem_total: 16384, mem_available: 5120}, 'test').ok, true)
+  assert.equal(checkMemory({mem_total: 16384, mem_available: 5119}, 'test').ok, false)
+  assert.equal(checkMemory({mem_total: 16384, mem_available: 2048 + 512}, 'smoke').ok, true)
+  assert.equal(checkMemory({mem_total: 16384, mem_available: 6000}, 'test', 4096).ok, false, 'a raised reserve is honored')
+  // a large worker: 10% of 57000 MiB (5700) applies through the full fleetRun path, not just the 2 GiB floor
+  assert.equal(checkMemory({mem_total: 57000, mem_available: 5700 + 3072 - 1}, 'test').ok, false)
   // 90% ceiling: on a 32 GiB machine the reserve is 10% (3277 MiB), not 2 GiB.
   assert.equal(checkMemory({mem_total: 32768, mem_available: 6348}, 'test').ok, false)
   assert.equal(checkMemory({mem_total: 32768, mem_available: 6349}, 'test').need_mb, 3277 + 3072)
