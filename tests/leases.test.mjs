@@ -7,6 +7,30 @@ import * as L from '../lib/leases.mjs'
 
 const MiB = 1048576
 
+test('coordinator rule: 70% max in use while workers have room; 90% only when every worker is verifiably full or unavailable', () => {
+  const full = {verified: true, unavailable: false, room: false}, off = {verified: true, unavailable: true, room: false}
+  const room = {verified: true, unavailable: false, room: true}, unknown = {verified: false, unavailable: false, room: false}
+  assert.equal(L.coordinatorReserve().fraction, 0.30)                                   // no worker evidence => strict 70%
+  assert.equal(L.coordinatorReserve().reason, 'no_worker_evidence')
+  assert.equal(L.coordinatorReserve({workers: [room, full]}).fraction, 0.30)
+  assert.equal(L.coordinatorReserve({workers: [unknown, full]}).fraction, 0.30)          // unknown telemetry is not "full"
+  assert.equal(L.coordinatorReserve({workers: [full, off]}).fraction, 0.10)              // both workers out of room => 90% ceiling
+  assert.equal(L.coordinatorReserve({workers: [full, off]}).max_used_pct, 90)
+  assert.equal(L.coordinatorReserve({role: 'worker', workers: [room]}).fraction, 0.10)
+  // reserveFor never goes below the 10% rule, whatever fraction is passed
+  assert.equal(L.reserveFor(31846, 0.30), 9554)
+  assert.equal(L.reserveFor(31846, 0.01), 3185)
+  assert.equal(L.reserveFor(31846, NaN), 3185)
+  // capacityOf clamps a sample's fraction to at least 10%; fit applies it
+  const s = f => ({mem_total_bytes: 32000 * MiB, mem_free_bytes: 12000 * MiB, cpu_load: 0.1, reserve_fraction: f})
+  assert.equal(L.capacityOf(s(0.30)).reserve_fraction, 0.30)
+  assert.equal(L.capacityOf(s(0.02)).reserve_fraction, 0.10)
+  assert.equal(L.capacityOf(s(undefined)).reserve_fraction, 0.10)
+  const req = {cpu_pct: 10, mem_mib: 4000, disk_mib: 0, io: 'low', heavy: true}, none = {cpu: 0, mem: 0, disk: 0}
+  assert.deepEqual(L.fit(L.capacityOf(s(0.10)), none, req).reasons, [])                     // 4000 + 3200 <= 12000 free
+  assert.deepEqual(L.fit(L.capacityOf(s(0.30)), none, req).reasons, ['insufficient_memory'])  // 4000 + 9600 > 12000 free
+})
+
 test('reserve: the larger of 2 GiB or 10% of total memory stays free (at most 90% of RAM in use)', () => {
   assert.equal(L.reserveFor(16384), 2048)
   assert.equal(L.reserveFor(20480), 2048)
