@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Crash-recovery tests (`tests/crash-*.test.mjs`): SIGKILL of a sandbox daemon mid-write-loop (integrity, atomic result+idempotency, exact replay, stale `discovery.json` recovery); failure injected between and inside migration steps (data intact, pre-migration backup, `install` leaves the manifest untouched); torn `authwatch.json`, `compartment.key`, `discovery.json`, keeper lock/state files, council JSON, daemon state; SQLITE_FULL, read-only database and blocked atomic-write targets; keeper backoff 5→60 s and recovery on an injected clock.
+- Fix: the enrollment keeper's client used whatever endpoint `discovery.json` named, so a torn or tampered file could redirect the project key off-loopback. It now accepts only `http://127.0.0.1:<port>/v1`, as `lib/client.mjs` already did.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
