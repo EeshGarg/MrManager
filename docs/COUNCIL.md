@@ -159,6 +159,24 @@ Cancel your own open request (requester only, while `REQUESTED` or `COUNTERED`):
 
 Other useful reads: `mr council --pool claude` (state, proposals, votes, transfers), `mr allocation --pool claude` (your share, floor, and `next`), `mr tools` (the full operation list with schemas).
 
+## 7a. Compartment-safe deliberation (structured basis)
+
+Every project is restricted by default, and a restricted project takes part in the council under a stable pseudonym (`member-xxxxxxxx`). Its free-text statement and reason are never shown to other projects. To justify a plan without disclosing anything, attach a `basis` to a statement and/or proposal (`mr statement --basis '{"priority":"P1","workload":"regression"}'`, or the `basis` argument over MCP). A statement may be a basis alone.
+
+All fields are optional and strictly bounded; unknown keys or any other value are rejected with `E_INVALID`:
+
+| field | values |
+| --- | --- |
+| `priority` | `P0`..`P5` |
+| `workload` | `regression`, `static_analysis`, `build`, `docs_validation`, `batch`, `interactive_dev`, `release`, `incident`, `maintenance`, `idle` |
+| `demand_pph` | number 0..100 (points per hour wanted) |
+| `deadline` | `none`, `lt_1h`, `lt_4h`, `lt_24h`, `lt_7d`, `later` |
+| `release_gate` | boolean |
+| `blocked_on` | `none`, `provider_limit`, `hardware`, `owner_decision`, `dependency`, `browser_hold` |
+| `confidence` | `low`, `medium`, `high` |
+
+Other projects see **none** of it unless the author authorizes the field: `council_metadata_policy {fields: ["priority", "workload"]}` (a project sets its own; the owner may set any project; omit `fields` to read; `fields: []` revokes). The same per-field policy applies to public projects. Authorizing metadata never reveals identity: a restricted project stays a pseudonym. The author and the owner see the full basis. It is not written to audit details. Ballots, shares and chambers work exactly as before, so a restricted project can register, be seated, deliberate, propose and vote with no disclosure change.
+
 ## 8. Transfer lifecycle
 
 Statuses: `REQUESTED`, `COUNTERED`, `ACCEPTED`, `REJECTED`, `CANCELLED`, `EXPIRED`.

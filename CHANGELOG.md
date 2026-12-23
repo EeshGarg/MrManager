@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.13.0 (unreleased)
+
+Schema 6 (migration adds `council_metadata_policy`; backs up first).
+
+- Compartment-safe council deliberation. A statement and/or proposal may carry a structured `basis`: closed enums and bounded numbers only (`priority` P0-P5, `workload`, `demand_pph` 0-100, `deadline`, `release_gate`, `blocked_on`, `confidence`). Unknown keys and free text are rejected with E_INVALID. A statement may consist of a basis alone.
+- New op `council_metadata_policy` (owner for any project, a project only for itself; no `fields` reads): the project authorizes which basis fields other projects may see. Default is none, so the view stays `{stage, shares, at}`. Revoke with `fields: []`. The policy applies equally to public projects, never reveals identity, and the author and owner always see the full basis.
+- Basis is kept out of audit details; restricted projects need no disclosure change to register, be seated, deliberate, propose and vote.
+- CLI: `--basis '<json>'` on `mr statement` and `mr propose`.
+
 ## 0.12.2 - 2026-12-23
 
 - Fix (found by running the suite on a remote worker): in an SSH network-logon session Windows lets you create a junction but will not follow it, so the installed current folder was unreachable. The installer now checks that current\mr.mjs is reachable and otherwise copies the version folder instead. The full suite passes on the remote worker.
