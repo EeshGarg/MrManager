@@ -25,6 +25,14 @@ Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration
 - Thresholds and constitutional review come from `lib/constitution.mjs` (`threshold`, `review`); decisions are mapped onto constitution decision kinds and a ratification counts as having a recorded proposal stage only when its stage-1 item passed. Legislative decisions are advisory records; nothing executes them automatically.
 - Tests: `tests/legislature-unit.test.mjs`, `tests/legislature.test.mjs`; exact schema assertions updated to 9 / 10 migration slots.
 
+Schema 11 (self-contained migration `MIGRATION_SQL_ASSIGNMENTS` in `lib/assignments.mjs`).
+
+- Remote-engineering provider registry (first provider: `duet`) and durable assignment registry, advisory only and separate from the claude/codex usage pools. Provider facts (allowance with a source of `provider_reported`, `owner_entered` or `unknown`, per-repository authorization with evidence, concurrency limit, auth status, last communication, last verified activity, paid usage) default to unknown and nothing is hard-coded. Paid usage `suspected` or `detected` suspends the provider: new assignments and dispatch are refused, only the owner clears it, and there is no fallback to another provider.
+- Assignments have deterministic ids (`asg-` plus SHA-256 over canonical JSON), idempotent create, a validated state machine, one owner per branch per repository (unique index), scope-overlap and stale-base refusal, expiry, a single-holder dispatch lease, and `draft_pr_only` release restrictions.
+- `mrm-assignment/1` manifests (JSON in a fenced block after a stable marker, rendered as an issue body) and a strict `mrm-assignment-status/1` report parser (size limited, no unknown keys, workers may report only acknowledged, in_progress or pr_open). The `gh` transport adapter is disabled by default, has no network path outside an injected executor, and is not wired to any op.
+- Classification tiers apply to assignments: strict projects are refused for remote providers (`tier_strict`); elevated ones need the owner-set provider flag `trusted_for_elevated` (default false).
+- New ops: owner-only `provider_register`, `provider_update` (never on MCP); `provider_status`, `assignment_create`, `assignment_get`, `assignment_list`, `assignment_update`, `assignment_cancel`, `assignment_manifest`, `assignment_ingest_status`. Assignments follow compartment rules: other projects get `E_NOT_FOUND`, and provider repository authorization is shown to non-owners only for their own repositories. See `docs/PROVIDERS.md`.
+
 ## 0.14.0 - 2026-12-23
 
 Schema 8: migration 7 adds `worker_exceptions`; migration 8 scopes active compute-lease uniqueness to (project, job_key). Both back up first. Anonymous project names widen to 12 hex characters, so existing ones change once.
