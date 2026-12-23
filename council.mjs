@@ -41,13 +41,64 @@ function validShares(roster, shares) {
 }
 export const sameRoster = (a, b) => JSON.stringify(Object.keys(a).sort().map(k => [k, a[k]])) === JSON.stringify(Object.keys(b).sort().map(k => [k, b[k]]))
 
-// carry: {roster, shares} governing plan handed over from the previous epoch.
+// Spread `points` over ids proportionally to w[id] (equal if all zero): largest remainder, ties by id, each id limited by cap[id].
+function spread(ids, w, cap, points) {
+  const out = Object.fromEntries(ids.map(id => [id, 0]))
+  let left = points
+  while (left > 0) {
+    const act = ids.filter(id => cap[id] - out[id] > 0)
+    if (!act.length) break
+    const tot = sum(act.map(id => w[id])), wt = id => tot > 0 ? w[id] : 1, den = tot > 0 ? tot : act.length
+    const raw = act.map(id => [id, left * wt(id) / den])
+    const give = Object.fromEntries(raw.map(([id, r]) => [id, Math.floor(r)]))
+    let extra = left - sum(Object.values(give))
+    for (const [id] of [...raw].sort((a, b) => (b[1] - Math.floor(b[1])) - (a[1] - Math.floor(a[1])) || (a[0] < b[0] ? -1 : 1))) if (extra > 0) { give[id]++; extra-- }
+    for (const id of act) { const g = Math.min(give[id], cap[id] - out[id]); out[id] += g; left -= g }
+  }
+  return left > 0 ? null : out
+}
+// Adapt a carried plan to a changed roster. Deterministic; result is always valid or a baseline fallback.
+// Returns {shares, source, adaptation:{left, joined, moved}}; moved = points that changed hands relative to the carried plan.
+export function adaptCarry(roster, carry) {
+  const cs = carry?.shares, cr = carry?.roster
+  if (!cs || !cr || typeof cs !== 'object') return null
+  const cids = Object.keys(cs)
+  if (cids.length !== Object.keys(cr).length || !cids.every(id => Object.hasOwn(cr, id) && Number.isInteger(cs[id]) && cs[id] >= 0) || sum(Object.values(cs)) !== 100) return null
+  const ids = Object.keys(roster).sort(), f = floors(roster), base = baseline(roster)
+  const left = cids.filter(id => !Object.hasOwn(roster, id)).sort(), joined = ids.filter(id => !Object.hasOwn(cs, id))
+  const keep = ids.filter(id => Object.hasOwn(cs, id))
+  const fallback = source => ({shares: base, source, adaptation: {left, joined, moved: 0}})
+  if (!keep.length) return fallback('baseline')
+  const inf = Object.fromEntries(keep.map(id => [id, Infinity]))
+  const cur = Object.fromEntries(keep.map(id => [id, cs[id]]))
+  const gain = spread(keep, cur, inf, sum(left.map(id => cs[id])))
+  for (const id of keep) cur[id] += gain[id]
+  let need = sum(joined.map(id => base[id]))
+  const raised = new Set()
+  for (const id of keep) if (cur[id] < f[id]) { need += f[id] - cur[id]; cur[id] = f[id]; raised.add(id) }
+  if (need > 0) {
+    const donors = keep.filter(id => !raised.has(id)), cap = Object.fromEntries(keep.map(id => [id, raised.has(id) ? 0 : cur[id] - f[id]]))
+    const take = spread(donors, cur, cap, need)
+    if (!take) return fallback('baseline:conflict')
+    for (const id of donors) cur[id] -= take[id]
+  }
+  const shares = Object.fromEntries(ids.map(id => [id, joined.includes(id) ? base[id] : cur[id]]))
+  if (!validShares(roster, shares)) return fallback('baseline:conflict')
+  const moved = sum(ids.map(id => Math.max(0, shares[id] - (cs[id] ?? 0))))
+  return {shares, source: left.length || joined.length || moved ? 'carried:adapted' : 'carried', adaptation: {left, joined, moved}}
+}
+
+// carry: {roster, shares} governing plan handed over from the previous epoch; adapted when the roster changed.
 export function start(roster, epoch, carry = null) {
   validate(roster)
-  const inherited = carry && sameRoster(carry.roster, roster) && validShares(roster, carry.shares)
-  const base = inherited ? {...carry.shares} : baseline(roster)
-  return {epoch, roster, base, shares: {...base}, source: inherited ? 'carried' : 'baseline',
+  let r = null
+  if (carry && sameRoster(carry.roster, roster) && validShares(roster, carry.shares)) r = {shares: {...carry.shares}, source: 'carried', adaptation: {left: [], joined: [], moved: 0}}
+  else if (carry) r = adaptCarry(roster, carry)
+  const base = r ? r.shares : baseline(roster)
+  const s = {epoch, roster, base, shares: {...base}, source: r ? r.source : 'baseline',
     statements: {}, proposals: {}, votes: {}, requests: {}, transfers: [], passed: null, next: null}
+  if (r) s.adaptation = r.adaptation
+  return s
 }
 // Roster stays open until the first roster-dependent action of the hour, then freezes.
 export const frozen = s => Object.keys(s.proposals).length > 0 || Object.keys(s.votes).length > 0 || Object.keys(s.requests).length > 0
