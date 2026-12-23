@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Pacing policy: new owner config keys `pacing.seven_day_mode` (`pace` default, or `lead`) and `pacing.seven_day_hard_stop` (default 97, percent of the weekly window actually used). In `lead` mode the 5-hour window steers and a weekly projection above 100% alone no longer decelerates or pauses; actual weekly use at or above the hard stop pauses new work in every mode, with no acceleration within 5 points of it. Advisory only; documented in `docs/REPORTING.md` 7b.
+
 ## 0.15.0 - 2026-12-23
 
 Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration adds `compute_queue` and `compute_settings`); both back up first.

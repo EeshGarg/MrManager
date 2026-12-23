@@ -116,3 +116,35 @@ test('deterministic: same input and state give identical output; input state is 
   assert.deepEqual(pacing({...inp, state: st}), pacing({...inp, state: st}))
   assert.equal(JSON.stringify(st), snap)
 })
+
+test('lead mode: weekly projected ~220% with five_hour dragging still accelerates; pace mode decelerates', () => {
+  const inp = five(20, 0.52, 7, {weekly: {used: 60, pph: 2.2}})
+  const lead = run(inp, null, {seven_day_mode: 'lead'})
+  assert.equal(lead.action, 'accelerate'); assert.equal(lead.binding, 'five_hour'); assert.ok(lead.reasons.includes('seven_day_lead_mode'))
+  assert.equal(lead.advisory, true); assert.equal(lead.read_only, true)
+  assert.equal(lead.policy.seven_day_mode, 'lead'); assert.equal(lead.policy.seven_day_hard_stop, 97)
+  const wk = lead.constraints.find(c => c.window === 'seven_day'); assert.ok(wk.projected > 200, 'weekly projection still reported')
+  const pace = run(inp)
+  assert.equal(pace.binding, 'seven_day'); assert.notEqual(pace.action, 'accelerate'); assert.equal(pace.policy.seven_day_mode, 'pace')
+})
+
+test('lead mode: a hot five_hour still decelerates (five_hour stays the steering constraint)', () => {
+  const r = run(five(56, 0.52, 56 / 2.6, {weekly: {used: 60, pph: 2.2}}), null, {seven_day_mode: 'lead'})
+  assert.equal(r.action, 'decelerate'); assert.equal(r.binding, 'five_hour')
+})
+
+test('seven_day_hard_stop: weekly used >= 97 pauses new work in lead and pace mode; 93 never accelerates', () => {
+  for (const mode of ['lead', 'pace']) {
+    const r = run(five(20, 0.52, 7, {weekly: {used: 97, pph: 0.01}}), null, {seven_day_mode: mode})
+    assert.equal(r.action, 'pause_new_work', mode); assert.equal(r.launch_new_work, false); assert.ok(r.reasons.includes('seven_day_hard_stop'))
+  }
+  const near = run(five(20, 0.52, 7, {weekly: {used: 93, pph: 0.01}}), null, {seven_day_mode: 'lead'})
+  assert.notEqual(near.action, 'accelerate'); assert.equal(near.action, 'hold'); assert.ok(near.reasons.includes('seven_day_near_hard_stop_no_acceleration'))
+  const low = run(five(20, 0.52, 7, {weekly: {used: 90, pph: 0.01}}), null, {seven_day_mode: 'lead'}); assert.equal(low.action, 'accelerate')
+  const cfg = run(five(20, 0.52, 7, {weekly: {used: 90, pph: 0.01}}), null, {seven_day_mode: 'lead', seven_day_hard_stop: 90}); assert.equal(cfg.action, 'pause_new_work')
+})
+
+test('lead mode: unverified weekly telemetry still blocks acceleration', () => {
+  const inp = five(20, 0.52, 7); inp.windows.seven_day = {...inp.windows.seven_day, state: 'stale'}
+  const r = run(inp, null, {seven_day_mode: 'lead'}); assert.equal(r.action, 'hold')
+})
