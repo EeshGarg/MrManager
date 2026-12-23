@@ -23,14 +23,14 @@ const statusText = (mem, name = 'bessie') => `${name} {\n  AvailableMiB: ${mem},
 const FAIL_OUT = 'ℹ tests 3\nℹ pass 2\nℹ fail 1\n✖ widget parses the header (2.1ms)\n'
 const PASS_OUT = 'ℹ tests 3\nℹ pass 3\nℹ fail 0\n'
 
-function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * GiB, workers = {bessie: 40000, precision: 40000}} = {}) {
+function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * GiB, total = 16 * GiB, tiers = {}, trusted = [], workers = {bessie: 40000, precision: 40000}} = {}) {
   const db = new DatabaseSync(':memory:')
   for (const m of MIGRATIONS.slice(1)) db.exec(m)
-  const w = {db, T: now, free, calls: [], runs: [], runBehavior: () => ({code: 0, stdout: PASS_OUT, stderr: ''}), sendBehavior: () => ({code: 0, stdout: `Snapshot ID: ${SID}\n`, stderr: ''}), mem: {...workers}}
+  const w = {db, T: now, free, calls: [], runs: [], runBehavior: () => ({code: 0, stdout: PASS_OUT, stderr: ''}), sendBehavior: () => ({code: 0, stdout: `Snapshot ID: ${SID}\n`, stderr: ''}), mem: {...workers}, memTotal: 57000, total, tiers}
   const addProject = id => db.prepare("INSERT INTO projects(id,root,status,created,updated) VALUES(?,?,'APPROVED',1,1)").run(id, '/repos/' + id)
   for (const id of ['alpha', 'beta', 'optout', 'sens']) addProject(id)
   w.tele = (name, mem, seen = w.T) => {   // stored worker telemetry (as the daemon probe would write it)
-    const j = {reachable: true, cpu_visible: 48, cpu_load: 10, mem_available: mem, disk_free: 100000}
+    const j = {reachable: true, cpu_visible: 48, cpu_load: 10, mem_available: mem, mem_total: w.memTotal, disk_free: 100000}
     db.prepare('INSERT INTO compute_workers(name,state,json,seen) VALUES(?,?,?,?) ON CONFLICT(name) DO UPDATE SET state=excluded.state, json=excluded.json, seen=excluded.seen')
       .run(name, mem == null ? 'unknown_capacity' : 'ok', JSON.stringify(j), seen)
   }
@@ -44,10 +44,10 @@ function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * 
     if (r && typeof r.then === 'function') return r
     return r
   }
-  const cfg = c
+  const cfg = c; for (const n of trusted) cfg.mrlan.workers[n].trusted_ip = true
   w.cfg = cfg
   w.callOp = async (name, a) => name === 'projects' ? {projects: db.prepare('SELECT id,status FROM projects').all()} : M.recordJob(db, a)
-  w.sched = C.createScheduler({db, cfg, now: () => w.T, exec: w.exec, freemem: () => w.free, callOp: w.callOp})
+  w.sched = C.createScheduler({db, cfg, now: () => w.T, exec: w.exec, freemem: () => w.free, totalmem: () => w.total, tierOf: id => w.tiers[id] ?? 'standard', callOp: w.callOp})
   w.h = C.createHandlers({db, cfg, now: () => w.T, sched: w.sched})
   w.ctx = id => ({kind: 'project', project: id, status: 'APPROVED'})
   w.enq = (id, a = {}) => w.h.compute_enqueue(w.ctx(id), {repo_ref: 'main', job_kind: 'test', ...a}).item
@@ -58,8 +58,8 @@ function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * 
   return w
 }
 
-test('migration 8 creates the queue and the schema version is 8', () => {
-  assert.equal(SCHEMA_VERSION, 8)
+test('migration 10 creates the queue and the schema version is 10', () => {
+  assert.equal(SCHEMA_VERSION, 10)
   const w = world()
   const cols = w.db.prepare('PRAGMA table_info(compute_queue)').all().map(c => c.name)
   for (const k of ['id', 'project', 'repo_ref', 'job_kind', 'priority', 'state', 'attempts', 'max_attempts', 'not_before', 'worker', 'snapshot_id', 'created', 'updated', 'last_error']) assert.ok(cols.includes(k), k)
@@ -244,9 +244,9 @@ test('unknown, stale or insufficient worker memory is not capacity', async () =>
   assert.equal((await w.go()).dispatched.length, 0)
   w = world({workers: {bessie: 40000}}); w.on(); w.enq('alpha'); w.tele('bessie', 40000, w.T - 3600)   // stale
   assert.equal((await w.go()).dispatched.length, 0); assert.equal(w.calls.length, 0)
-  w = world({workers: {bessie: 5119}}); w.on(); w.enq('alpha')   // 2 GiB + 3 GiB job budget
+  w = world({workers: {bessie: 8771}}); w.on(); w.enq('alpha')   // max(2 GiB, 10% of 57000 MiB) + 3 GiB job budget
   assert.equal((await w.go()).dispatched.length, 0)
-  w.tele('bessie', 5120)
+  w.tele('bessie', 8772)
   assert.equal((await w.go()).dispatched.length, 1)
 })
 
@@ -339,4 +339,32 @@ test('compartments: a project sees only its own queue; foreign ids answer like m
   const lo = w.h.compute_queue_list(OWNER, {})
   assert.deepEqual(lo.items.map(i => i.project).sort(), ['alpha', 'beta'])
   assert.equal(codeOf(() => w.h.compute_queue_list({kind: 'enroll', project: null}, {})), 'E_FORBIDDEN')
+})
+
+test('owner 90% rule: this machine needs max(2 GiB, 10% of RAM) free, the worker needs 10% of its own RAM plus the job budget', async () => {
+  const w = world({workers: {bessie: 40000}, total: 64 * GiB, free: 6 * GiB}); w.on(); w.enq('alpha')   // reserve 6.4 GiB
+  assert.equal((await w.go()).skipped, 'local_memory_low')
+  w.free = 6.5 * GiB
+  assert.equal((await w.go()).dispatched.length, 1)
+  const big = world({workers: {bessie: 12000}}); big.memTotal = 100000; big.on(); big.refresh(); big.enq('alpha')   // 10000 + 3072 > 12000
+  assert.equal((await big.go()).dispatched.length, 0)
+  big.mem.bessie = 13072; big.refresh()
+  assert.equal((await big.go()).dispatched.length, 1)
+  const unk = world({workers: {bessie: 40000}}); unk.memTotal = null; unk.refresh(); unk.on(); unk.enq('alpha')
+  assert.equal((await unk.go()).dispatched.length, 0, 'unknown total RAM is not capacity')
+})
+
+test('classification tiers: strict is never dispatched; elevated only with elevated_auto and only to a trusted_ip worker', async () => {
+  let w = world({workers: {bessie: 40000}, tiers: {alpha: 'strict'}}); w.on(); w.enq('alpha')
+  assert.equal((await w.go()).dispatched.length, 0); assert.equal(w.calls.length, 0)
+  w = world({workers: {bessie: 40000}, tiers: {alpha: 'elevated'}, trusted: ['bessie']}); w.on(); w.enq('alpha')
+  assert.equal((await w.go()).dispatched.length, 0, 'no elevated_auto')
+  const c = cfgOf(); c.mrlan.projects.alpha.elevated_auto = true
+  w = world({c, workers: {bessie: 40000}, tiers: {alpha: 'elevated'}}); w.on(); w.enq('alpha')
+  assert.equal((await w.go()).dispatched.length, 0, 'worker not trusted_ip')
+  const c2 = cfgOf(); c2.mrlan.projects.alpha.elevated_auto = true
+  w = world({c: c2, workers: {bessie: 40000}, tiers: {alpha: 'elevated'}, trusted: ['bessie']}); w.on(); w.enq('alpha')
+  assert.equal((await w.go()).dispatched.length, 1)
+  w = world({workers: {bessie: 40000}, tiers: {alpha: 'standard'}}); w.on(); w.enq('alpha')
+  assert.equal((await w.go()).dispatched.length, 1)
 })
