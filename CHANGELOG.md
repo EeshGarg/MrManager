@@ -21,6 +21,8 @@ Schema 7 (migration adds `worker_exceptions`; backs up first).
 - Single instance is preserved: before using any alternate the daemon probes the configured port, the alternates, and the ports in discovery/daemon.json; if a MrManager daemon answers it exits with code 3. It never takes a port held by a live MrManager daemon.
 - `mr verify`/`mr doctor` add a "daemon port" check and a `notes` entry when running on a fallback port. `mr repair` no longer overwrites discovery while a current daemon is running.
 - `port_fallback: false` in config.json disables the fallback. All clients already resolve the port through discovery first.
+- Install edge-case tests (`tests/install-edge-*.test.mjs`): awkward paths (spaces, unicode, apostrophes, `%`/`&`, long), shim quoting and execution, read-only files, `current` as junction vs copied folder across upgrade/rollback/repair/uninstall, interrupted upgrades, data reuse after uninstall, newer-schema refusal, concurrent upgrades.
+- Fix: `mr repair` now restores a half-copied version folder from the running source (an interrupted upgrade left `current` without `mr.mjs`) and no longer throws when the daemon cannot start; it reports the failure in its steps instead.
 
 ## 0.13.0 - 2026-12-23
 
