@@ -16,7 +16,7 @@ import {validate} from '../lib/schema.mjs'
 const wrap = (name, opts, fn) => test(name, async () => { const sb = await sandbox({tag: 'mr-int-', ...opts}); try { await fn(sb) } finally { await sb.cleanup() } })
 const keeperReg = (core, p, session = 'keeper-' + p.id) => core.handle(p.key, 'register', {root: p.dir, worktree: p.dir, provider: 'claude', session, client: 'keeper'})
 
-test('version and schema', () => { assert.match(VERSION, /^\d+\.\d+\.\d+$/); assert.equal(SCHEMA_VERSION, 10) })
+test('version and schema', () => { assert.match(VERSION, /^\d+\.\d+\.\d+$/); assert.equal(SCHEMA_VERSION, 11) })
 
 test('every op input schema uses only supported types', () => {
   const walk = s => { if (!s || typeof s !== 'object') return; if (s.type) assert.ok(['object', 'string', 'integer', 'number', 'array', 'boolean'].includes(s.type), s.type); for (const v of Object.values(s.properties ?? {})) walk(v); walk(s.items); if (typeof s.additionalProperties === 'object') walk(s.additionalProperties) }
