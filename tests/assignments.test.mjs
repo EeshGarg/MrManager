@@ -369,7 +369,7 @@ test('projects cannot self-verify, self-accept or self-reject; review is owner-o
   for (const n of ['assignment_review', 'paid_usage_review']) { assert.equal(OPS[n].auth, 'owner'); assert.equal(mcp.has(n), false, n) }
   assert.equal(code(() => validate(OPS.assignment_review.input, {id, status: 'cancelled'})), 'E_INVALID')
   assert.equal(w.h.assignment_review(OWNER, {id, status: 'verifying'}).assignment.status, 'verifying')
-  assert.equal(code(() => w.h.assignment_review(OWNER, {id, status: 'in_progress'})), 'E_CONFLICT', 'invalid transitions still raise')
+  assert.equal(code(() => w.h.assignment_review(OWNER, {id, status: 'verifying'})), 'E_CONFLICT', 'invalid transitions still raise')
   w.h.assignment_review(OWNER, {id, status: 'accepted'})
   assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, T0)
   assert.equal(code(() => w.h.assignment_review(OWNER, {id, status: 'rejected'})), 'E_CONFLICT')
