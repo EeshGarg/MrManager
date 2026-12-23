@@ -74,7 +74,7 @@ the need on that OS/architecture. Everything else is `needs_owner_approval`; res
 ```
 
 `method`: msi, exe, zip, tar, pkg, deb, rpm, winget_pinned, brew_pinned, apt_pinned. `version` must be one exact version, `url` plain https, `sha256`
-mandatory, `argv` plain arguments. Anything malformed invalidates the entry and the tool falls to `needs_owner_approval`. A runner must verify the checksum before executing a step.
+mandatory, `argv` plain arguments. Anything malformed invalidates the entry and the tool falls to `needs_owner_approval`. A runner must verify the checksum before executing a step. An entry may add `verify: {"exe": "<relative path>", "args": [...]}` (the post-install version check); it is required by the executor in [PROVISION.md](PROVISION.md) and ignored by `provisioning_plan` for planning.
 
 ## Operations
 

@@ -4,7 +4,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {readFileSync} from 'node:fs'
-import {createLegislature, constitutionalReview, decisionKind, MIGRATION_SQL, slotKind, sessionId, timing, TYPES, canonical, rowHash, GENESIS, structuralReview, CAUSES} from '../lib/legislature.mjs'
+import {createLegislature, constitutionalReview, reviewFlags, isChainCollision, decisionKind, MIGRATION_SQL, slotKind, sessionId, timing, TYPES, canonical, rowHash, GENESIS, structuralReview, CAUSES} from '../lib/legislature.mjs'
 import {threshold, RULES, sessionAt} from '../lib/constitution.mjs'
 import {check} from '../lib/schema.mjs'
 
@@ -479,4 +479,48 @@ test('the freeze survives a restart: a new engine on the same records keeps the 
   const f = rec(w.db, 'roster_freeze').find(r => r.session === sid2).body
   assert.deepEqual([f.trigger, f.roster_heads], ['close', 4])
   assert.equal(w3.L.verify().ok, true)
+})
+test('append: only chain-position collisions are retried; idempotency violations stay E_CONFLICT; exhausted retries are retryable E_UNAVAILABLE', () => {
+  const raw = new DatabaseSync(':memory:'); raw.exec(MIGRATION_SQL)
+  const msg = sql => { try { raw.exec(sql); return null } catch (e) { return e.message } }
+  const ins = (seq, hash, kind, session, actor) => `INSERT INTO leg_records(seq,t,kind,session,actor,body,prev_hash,hash) VALUES(${seq},1,'${kind}','${session}','${actor}','{}','p','${hash}')`
+  raw.exec(ins(1, 'h1', 'ack', 's', 'x'))
+  assert.equal(isChainCollision(msg(ins(1, 'h2', 'result', 's2', 'y'))), true, 'seq')
+  assert.equal(isChainCollision(msg(ins(2, 'h1', 'result', 's2', 'y'))), true, 'hash')
+  assert.equal(isChainCollision(msg(ins(2, 'h3', 'ack', 's', 'x'))), false, 'one_ack idempotency index')
+  assert.equal(isChainCollision('something else'), false)
+
+  const db = new DatabaseSync(':memory:'); db.exec(MIGRATION_SQL)
+  let stale = 0, head = null
+  const proxy = {isTransaction: false, exec: s => db.exec(s), prepare: sql => {
+    const st = db.prepare(sql)
+    if (!/SELECT seq,hash FROM leg_records ORDER BY seq DESC/.test(sql)) return st
+    return {get: () => { if (stale > 0 && head) { stale--; return head } return st.get() }}
+  }}
+  const L = createLegislature({db: proxy, now: () => DAY0 + 10, tx: fn => fn(), roster: () => ({}), representative() {}, knownProject: () => true,
+    evidence: {authFailures: () => false, providerExhausted: () => false, liveSession: () => true}, startedAt: 0})
+  L.recordRoutine('p', {n: 1})
+  head = db.prepare('SELECT seq,hash FROM leg_records ORDER BY seq DESC LIMIT 1').get()
+  L.recordRoutine('p', {n: 2})
+  stale = 1                                              // a concurrent writer moved the head: first attempt collides on seq, retry succeeds
+  L.recordRoutine('p', {n: 3})
+  assert.deepEqual(db.prepare('SELECT seq FROM leg_records ORDER BY seq').all().map(r => r.seq), [1, 2, 3])
+  assert.equal(L.verify().ok, true)
+  stale = 99
+  assert.throws(() => L.recordRoutine('p', {n: 4}), e => e.code === 'E_UNAVAILABLE' && /retry/.test(e.message))
+  assert.equal(db.prepare('SELECT count(*) n FROM leg_records').get().n, 3)
+})
+
+test('review flags are derived from content: owner_config implementation is owner-reserved; a null proposer fails independence', () => {
+  const base = {type: 'policy', proposer: 'rep1', effective_at: 10, effective_default: 10, implementation: {mechanism: 'advisory_record', owner_action_required: false}}
+  assert.equal(constitutionalReview(base).ok, true)
+  assert.deepEqual(reviewFlags(base), {retroactive: false})
+  const reserved = {...base, implementation: {mechanism: 'owner_config', owner_action_required: true}}
+  assert.deepEqual(constitutionalReview(reserved).violations.map(v => v.rule), ['owner_reserved_changes_need_owner_approval'])
+  // the proposer cannot approve for the owner: no flag input from the proposal body can set owner_approved
+  assert.equal(constitutionalReview({...reserved, owner_approved: true}).ok, false)
+  for (const proposer of [null, undefined]) {
+    const r = constitutionalReview({...base, proposer})
+    assert.equal(r.ok, false); assert.deepEqual(r.violations.map(v => v.rule), ['reviewer_not_independent'])
+  }
 })
