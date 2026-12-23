@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Install edge-case tests (`tests/install-edge-*.test.mjs`): awkward paths (spaces, unicode, apostrophes, `%`/`&`, long), shim quoting and execution, read-only files, `current` as junction vs copied folder across upgrade/rollback/repair/uninstall, interrupted upgrades, data reuse after uninstall, newer-schema refusal, concurrent upgrades.
+- Fix: `mr repair` now restores a half-copied version folder from the running source (an interrupted upgrade left `current` without `mr.mjs`) and no longer throws when the daemon cannot start; it reports the failure in its steps instead.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
