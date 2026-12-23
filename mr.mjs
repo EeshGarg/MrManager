@@ -101,7 +101,7 @@ async function main() {
     const F = await import('./lib/fleetmonitor.mjs')
     const ac = new AbortController()
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { ac.abort(); setTimeout(() => process.exit(0), 100).unref() })
-    const callOp = name => call(paths, name, {}, {token: tokenFor(paths, name, project())})
+    const callOp = (name, args = {}) => call(paths, name, args, {token: tokenFor(paths, name, project())})
     await F.monitor({paths, callOp, signal: ac.signal, flags: {interval: flags.interval, once: !!flags.once, plain: !!flags.plain}})
     return
   }

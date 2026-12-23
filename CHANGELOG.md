@@ -10,6 +10,13 @@ No schema change (stays 6).
 - AuthWatch: explicit validated `restore(saved)` on the breaker replaces the daemon's synthetic lockout-event replay. Persisted `state/authwatch.json` is now versioned (`version: 1`; unversioned legacy files still load if valid). A corrupt, malformed or unknown-version file fails safe to `open` with reason `restore_invalid`; restore never weakens an open breaker, preserves `tripped_at` and never auto-closes. Breaker semantics are otherwise unchanged.
 - New owner-side CLI `mr fleet-run --worker W --root REPO --job KIND`: refuses outside the schedule window or stop margin, on unknown or insufficient worker memory, for unregistered repositories and for classifications that forbid remote dispatch; otherwise runs fleet send then run, parses test counts and records a ledger row. Output is redacted. Not exposed on MCP.
 - New owner-only op `compute_job_record` (never on MCP) that appends one `compute_jobs` ledger row; first caller of `recordJob`.
+Schema 7 (migration adds `worker_exceptions`; backs up first).
+
+- Dated one-time availability exceptions for MrLAN workers. New owner-only op `worker_exception` (`add` / `list` / `remove`; never on MCP): `{worker, start, end, kind: 'available'|'unavailable', reason}`, ISO times with offset, at most 12 h, end must be in the future, expired exceptions ignored and pruned. The permanent schedule (bessie always; precision 08:00-22:00 America/Detroit) is unchanged outside an exception, and precision is never woken overnight without one.
+- `availabilityC` honors exceptions (stop margin included); probing, lease admission, drain planning and dispatch plans use it.
+- Fleet monitor now uses MrLAN's availability instead of its own duplicate schedule table (the `SCHEDULES` export is removed; `scheduleState(name, nowMs, exceptions)`), and shows an excepted worker as scheduled.
+- `mr fleet-monitor`'s op caller now passes arguments.
+- Tests: `tests/schedule-exceptions.test.mjs`; exact schema-version assertions updated to 7 / 8 migration slots.
 
 ## 0.13.0 - 2026-12-23
 

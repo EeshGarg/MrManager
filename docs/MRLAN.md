@@ -121,6 +121,18 @@ Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_
 - `drainPlan(db, cfg, worker, now, {within_min: 30})` is pure planning: per active lease `let_finish`, `checkpoint_and_redistribute` (with an available target) or `checkpoint_and_run_local`, plus held snapshots to `retrieve_artifacts`, and `stop_dispatch_at`.
 - Telemetry defect: `DiskFreeGiB` of 0 together with a null `CpuLoadPercent` is parsed as unknown disk (`disk_unknown`), never as free or full; disk-dependent leases are refused with `telemetry_unknown`. The 2 GiB memory reserve stays (stricter than the owner's 1 GB minimum; it can be raised, never lowered).
 
+### Dated one-time exceptions
+
+For a single night (or any short period) the owner can open or close a worker without touching the permanent schedule. An exception is `{worker, start, end, kind: 'available'|'unavailable', reason}`; `start` and `end` are ISO 8601 times with a UTC offset (for example `2026-12-23T01:30:00-05:00`). Rules, all enforced and tested:
+
+- Owner only: op `worker_exception` (`auth: 'owner'`, never on MCP), `action` is `add`, `list` or `remove` (`id`). Example: `mr worker_exception '{"action":"add","worker":"precision","kind":"available","start":"2026-12-23T01:30:00-05:00","end":"2026-12-23T02:00:00-05:00","reason":"owner request"}'`. Every add and remove is audited.
+- At most 12 hours long; `end` must be after `start` and in the future when created; `reason` is scrubbed of control characters and sanitizer-flagged text and cut to 80 characters; at most 50 active exceptions.
+- Stored in table `worker_exceptions` (schema 7, `MIGRATION_SQL_EXCEPTIONS`; additive, `CREATE TABLE IF NOT EXISTS`). Expired exceptions are ignored immediately and deleted on `add`, `list`, `remove` and each probe refresh.
+- `availabilityC` reads `c.exceptions` (`withExceptions(c, loadExceptions(db, now))`; `availability(worker, now, cfg, exceptions)` takes them as an argument). `'available'` adds the interval `[start, end)` to the permanent windows (reason `exception_available`; an adjacent permanent window extends it). `'unavailable'` closes the worker (reason `exception_unavailable`), wins over any open window or available exception, and caps `window_end` of an earlier window at its start. Outside the exception, results are identical to the permanent schedule. The 5-minute stop margin and the job-length estimate apply before an exception's `end` exactly as for a scheduled window.
+- `createProbe`, `workerView` (so `acquireLease`, `listWorkers`, `workerAlerts`), `drainPlan` and `dispatchPlan` honor exceptions. A worker the exceptions leave closed is still never probed or woken.
+- `mr fleet-monitor` uses the same availability function (its former duplicate schedule table is gone) and reads active exceptions with `worker_exception list`; if that read fails it falls back to the permanent schedule, so it never wakes a worker on a guess.
+- Advisory: exceptions change when Mr. Manager will admit or probe work; they do not start, stop or power anything.
+
 ### Evidence ledger (`MIGRATION_SQL_V5`)
 
 Table `compute_jobs` (worker, job kind, snapshot id prefix of at most 12 chars, opaque repo label, queued/started/finished, transfer_s, exec_s, exit status, tests pass/fail, peak memory, optional local baseline). `recordJob(db, rec)` and `jobStats(db, {since, worker, job_kind})` (count, failures, failure_rate, median_exec_s, tests, time_saved_s against recorded local baselines) return `{ok: false, reason: 'ledger_unavailable'}` until V5 is applied. Wiring: apply `MIGRATION_SQL_V5` in the store after `MIGRATION_SQL`.
