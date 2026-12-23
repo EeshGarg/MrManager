@@ -107,10 +107,19 @@ test('configured port held by a live MrManager daemon: a second daemon refuses a
 })
 
 test('every alternate blocked: falls through to an OS-assigned port', async () => {
-  const sb = await sandbox({tag: 'mr-pf3-'})
-  const blockers = []
+  // The sandbox port is ephemeral, so +1..+9 can be held only briefly by another process's connection. A port we could not
+  // bind ourselves may come free again before the daemon starts (seen on the worker: the daemon got one of them).
+  // So this test must hold ALL ten itself; if any is taken, retry with a fresh sandbox port.
+  let sb, blockers = [], held = false
+  for (let attempt = 0; attempt < 8 && !held; attempt++) {
+    sb = await sandbox({tag: 'mr-pf3-'})
+    blockers = []
+    for (let i = 0; i <= 9; i++) { try { blockers.push(await listenOn(sb.port + i)) } catch { break } }
+    held = blockers.length === 10
+    if (!held) { for (const b of blockers) await b.close(); await sb.cleanup() }
+  }
+  assert.ok(held, 'could not hold ten consecutive loopback ports in 8 attempts')
   try {
-    for (let i = 0; i <= 9; i++) { try { blockers.push(await listenOn(sb.port + i)) } catch { /* already unavailable: equally blocked */ } }
     const d = await sb.startDaemon()
     const dj = readJson(sb.paths.daemonFile)
     assert.ok(dj.port < sb.port || dj.port > sb.port + 9, 'OS-assigned port expected, got ' + dj.port)
