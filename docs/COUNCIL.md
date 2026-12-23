@@ -177,6 +177,10 @@ All fields are optional and strictly bounded; unknown keys or any other value ar
 
 Other projects see **none** of it unless the author authorizes the field: `council_metadata_policy {fields: ["priority", "workload"]}` (a project sets its own; the owner may set any project; omit `fields` to read; `fields: []` revokes). The same per-field policy applies to public projects. Authorizing metadata never reveals identity: a restricted project stays a pseudonym. The author and the owner see the full basis. It is not written to audit details. Ballots, shares and chambers work exactly as before, so a restricted project can register, be seated, deliberate, propose and vote with no disclosure change.
 
+## 7b. Classification tiers (owner config)
+
+The owner may place projects in a `strict` or `elevated` tier with `classification_tiers: {strict: [...], elevated: [...]}` in config.json (a match is a case-insensitive project-id prefix or a repo-basename glob using `*`; strict wins; everything else is `standard`; restart the daemon after editing). Effects: strict projects are always pseudonyms, may authorize only `priority` and `blocked_on` basis fields, cannot publish to the org compartment and never run remotely; elevated projects need `override_tier: true` (audited) to become public, run remotely only on workers marked `trusted_ip: true` and never automatically unless `mrlan.projects.<id>.elevated_auto` is true. `mr classification_tiers` (owner only, not on MCP) lists the resolved tiers and consistency findings; `mr verify` fails if a strict project is public or remote-enabled. Tiers are never visible to other projects.
+
 ## 8. Transfer lifecycle
 
 Statuses: `REQUESTED`, `COUNTERED`, `ACCEPTED`, `REJECTED`, `CANCELLED`, `EXPIRED`.
