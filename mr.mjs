@@ -35,6 +35,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr propose --shares a=40,b=60 --reason "..."     mr vote <project|abstain>
   mr request <donor> <points> [--note ...]         mr respond <id> accept|reject|counter [points]   mr cancel <id>
   mr report --event ID [--tokens N --tasks N --kind work|rework|verified]   mr error --event ID --code C
+  mr channel [--addressed] [--limit N]
   mr hardware | staffing [--level 1|3|4] [--active development=4,testing=2] [--queue development=10]
   mr economics | knowledge | checkpoint --label L --summary S [--next N] | checkpoints
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
@@ -82,6 +83,7 @@ async function main() {
   }
   if (cmd === 'register') return print(await registerHere(paths, {root, provider: flags.provider ?? 'claude', session: flags.session, client: 'cli'}))
   const simple = ['version', 'capabilities', 'health', 'status', 'usage', 'allocation', 'council', 'economics', 'knowledge', 'checkpoints', 'diagnostics', 'projects', 'shutdown', 'hardware']
+  if (cmd === 'channel') return print(await op('channel', {...(flags.limit ? {limit: int(flags.limit, 'limit')} : {}), ...(flags.addressed ? {addressed_only: true} : {})}))
   if (simple.includes(cmd) && !rest[0]) return print(await op(cmd))
   if (cmd === 'staffing') {
     const roles = v => Object.fromEntries(String(v).split(',').map(x => { const [k, n] = x.split('='); return [k.trim(), int(n, k)] }))

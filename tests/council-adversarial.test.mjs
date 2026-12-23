@@ -532,7 +532,7 @@ sbTest('agent failure: a project that dies after the roster froze stays in it an
   touch(ps.slice(0, 3))
   const v1 = ps[0].call('council')
   assert.deepEqual(Object.keys(v1.roster).sort(), ps.slice(0, 3).map(p => p.id).sort())
-  assert.equal(v1.source, 'baseline', 'a plan for 4 projects cannot govern a roster of 3')
+  assert.equal(v1.source, 'carried:adapted', 'a plan for 4 projects adapts to a roster of 3 (0.9)')
   invariants(v1.shares)
 })
 
@@ -639,7 +639,7 @@ sbTest('late arrivals: before the first proposal joins this hour; afterwards wai
   assert.equal(late.call('allocation').pools.claude.status, 'REGISTERED')
   assert.notEqual(late.call('allocation').pools.claude.share, null)
   invariants(v.shares)
-  assert.equal(v.source, 'baseline', 'a plan drawn for 4 projects cannot govern 6')
+  assert.equal(v.source, 'carried:adapted', 'a plan drawn for 4 projects adapts to 6 (0.9)')
   propose(late, E_OF(1), [10, 10, 10, 10, 10, 50], [...all, late, outsiderActor])
 })
 
