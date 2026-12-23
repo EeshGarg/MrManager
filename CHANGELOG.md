@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- New owner-side CLI `mr fleet-run --worker W --root REPO --job KIND`: refuses outside the schedule window or stop margin, on unknown or insufficient worker memory, for unregistered repositories and for classifications that forbid remote dispatch; otherwise runs fleet send then run, parses test counts and records a ledger row. Output is redacted. Not exposed on MCP.
+- New owner-only op `compute_job_record` (never on MCP) that appends one `compute_jobs` ledger row; first caller of `recordJob`.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
