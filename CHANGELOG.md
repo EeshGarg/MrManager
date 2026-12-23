@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- New owner-only read op `exec_telemetry` (`mr exec_telemetry`, never on MCP; `lib/exectelemetry.mjs`): distributed-execution telemetry over a window. Counts local vs remote jobs (local is `null`/unknown, since local jobs are not recorded), remote pass/fail, dispatch latency p50/p95, and coordinator memory avoided as two separate buckets, `measured_mib` (only results that carry a measured `peak_mem_mib`) and `estimated_mib` (per-kind job budgets), never added together. A remote job is completed only with execution evidence (exit code plus a result file in state `done`, agreeing with the ledger exit status); otherwise it is `unverified` with a reason. Unknown measurements are `null`, never 0. Workers appear as aliases only; no path, host, user or IP is output.
+- Result schema (backward compatible): `run-<job>.json` may carry `peak_mem_mib`, `peak_cpu_pct`, `wall_s` and `dispatch_latency_s`, each as `{value, measured}` (or a bare number plus `<field>_measured`). Old results without them parse as unknown. The worker-side wrapper is not part of this repository, so nothing here samples yet; see `docs/MRLAN.md`.
+- Tests: `tests/exectelemetry.test.mjs` (synthetic fixtures only).
+
 ## 0.15.0 - 2026-12-23
 
 Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration adds `compute_queue` and `compute_settings`); both back up first.
