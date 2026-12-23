@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+## 0.16.2 - 2026-12-23
+
+- Gated per-user provisioning executor (`lib/provision.mjs`, `docs/PROVISION.md`). New owner-only ops (never on MCP) `provision_plan_steps` (read-only: the fully pinned step list and its confirm token for one owner-allowlist tool) and `provision_execute` (`dryRun` defaults to true; a real run needs `dryRun:false` and the confirm token of the exact step list). Local Windows target only, under `%LOCALAPPDATA%\Programs\MrmTools`; no elevation, no shell, no free-form command strings. SHA-256 is verified before extraction or running anything; redirects are refused; zip extraction is defensive (no traversal, symlinks, zip64 or encryption). Every step is recorded in the audit log. Remote worker execution is not implemented: the step list is plain data for a future worker-side runner.
+- `mrm-installers/1` entries accept an optional `verify` (`{exe, args}`, the post-install version check). `provision_*` refuses entries without it; `provisioning_plan` itself is unchanged and still `executes: false`.
+
+- Fix (legislature): a missed-participation cause of `authentication_failure` is now inferred only from genuine credential failures. Audit rows for failed legislature calls carry `credential: true` only for `E_AUTH` or an unknown or ended representative session; "not on roster" and keeper-session refusals (also `E_FORBIDDEN`) no longer count.
+- Fix (legislature): `append` mapped every UNIQUE violation to `E_CONFLICT` ("already recorded"). Only the idempotency indexes do now; a `seq` or `hash` collision from a concurrent writer is retried against the new chain head (up to 3 attempts) and, if still colliding, surfaces as retryable `E_UNAVAILABLE`.
+- Fix (legislature): the default constitutional review now derives review flags from the decision's content (an `owner_config` implementation is owner-reserved authority under Article XV, so it is a violation without owner approval; nothing else is invented), and an unknown proposer is a `reviewer_not_independent` violation instead of skipping the check. Results stay advisory. Constitution text and rules are unchanged.
+- Fix (work queue): the tier classification floor is applied inside `enqueue` (new `floor` option), so the scheduler's diagnosis work item can no longer be stored below the project's tier floor. No other op writes or lowers a classification (`work_update` has no such field and rejects it).
+
 ## 0.16.1 - 2026-12-23
 
 - Fix (coordinator memory rule): a worker counted as "full" when it was merely busy (one active lease, no idle CPU, or a disk shortfall), which could lift the coordinator to the 90% ceiling while workers still had RAM. "Full" now means measured available memory minus the worker's reserve is below the smallest job budget; anything else keeps the strict 70%.
