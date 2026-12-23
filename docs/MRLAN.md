@@ -126,4 +126,15 @@ Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_
 Table `compute_jobs` (worker, job kind, snapshot id prefix of at most 12 chars, opaque repo label, queued/started/finished, transfer_s, exec_s, exit status, tests pass/fail, peak memory, optional local baseline). `recordJob(db, rec)` and `jobStats(db, {since, worker, job_kind})` (count, failures, failure_rate, median_exec_s, tests, time_saved_s against recorded local baselines) return `{ok: false, reason: 'ledger_unavailable'}` until V5 is applied. Wiring: apply `MIGRATION_SQL_V5` in the store after `MIGRATION_SQL`.
 ## CLI, API and MCP (once wired)
 
-Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` (project). None accepts a command; MCP exposes only these, never SSH or a shell.
+Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` and `fleet_plan` (project, read-only). None accepts a command; MCP exposes only these, never SSH or a shell.
+
+## Fleet plan (advisory, per daemon tick)
+
+Each daemon tick (MrLAN enabled) runs `fleetPlan` over the stored worker telemetry: no probe, no network, no model call. Phases per worker:
+
+- `available`: in its window (or always-on) with known CPU, memory and disk telemetry.
+- `draining`: the window closes within 30 minutes (STOP_MARGIN_S applies to new dispatch) or the worker is in downtime but still holds active leases. The drain plan lists each lease as `let_finish`, `checkpoint_and_redistribute` (with an admissible target) or `checkpoint_and_run_local`, plus held snapshots to retrieve.
+- `offline_expected`: scheduled downtime. Never an alert.
+- `unknown`: scheduled available but unreachable, stale or missing CPU, memory or disk telemetry. Unknown is never reported as available.
+
+The plan is persisted in the daemon state file and read through `fleet_plan` (project auth; other projects' leases appear only as a count). It records advice only and never stops, kills or moves a job. A sanitized notice is published to the channel only when a worker's phase changes; it carries no worker names, hosts, paths or project names. Tests: `tests/fleetplan.test.mjs`.
