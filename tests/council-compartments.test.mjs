@@ -165,6 +165,7 @@ test('pickBasis drops malformed or unauthorized values; migration 6 is idempoten
   assert.equal(pickBasis(BASIS, undefined), undefined)
   assert.deepEqual(pickBasis({priority: 'P9', workload: 'build', extra: 'x'}, BASIS_FIELDS), {workload: 'build'})
   assert.equal(pickBasis({demand_pph: Infinity}, BASIS_FIELDS), undefined)
-  assert.equal(MIGRATIONS.length, 7)
+  assert.equal(MIGRATIONS.length, 8)
+  assert.match(MIGRATIONS[7], /worker_exceptions/)
   assert.match(MIGRATIONS[6], /council_metadata_policy/)
 })
