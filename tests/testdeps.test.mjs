@@ -1,7 +1,8 @@
 // Testing-dependency manifest: validator, semver ranges, worker capabilities, eligibility, provisioning plan, ops and compliance redaction.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync, mkdirSync, writeFileSync} from 'node:fs'
+import {readFileSync, mkdirSync, writeFileSync, symlinkSync, rmSync, mkdtempSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {sandbox} from './helpers/sandbox.mjs'
 import {OPS, mcpTools} from '../lib/ops.mjs'
@@ -272,4 +273,25 @@ test('worker_eligibility (owner): eligibility, missing tools and an allowlist-on
     assert.equal(a.code('worker_eligibility', {project: a.id, workload: 'unit', report}), 'E_FORBIDDEN')
     assert.throws(() => sb.ownerCall(core, 'worker_eligibility', {project: a.id, workload: 'unit', report: {...report, os: 'beos'}}), e => e.code === 'E_INVALID')
   } finally { await sb.cleanup?.() }
+})
+
+test('default manifest reader refuses non-regular files and symlinks, and parse errors leak no file content', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mrm-td-'))
+  try {
+    mkdirSync(join(root, '.mrm'))
+    mkdirSync(join(root, '.mrm', 'testdeps.json'))   // a directory (stands in for a FIFO/device): never opened as a file
+    const dir = loadManifest(root)
+    assert.equal(dir.state, 'missing'); assert.equal(dir.ok, false)
+    rmSync(join(root, '.mrm', 'testdeps.json'), {recursive: true})
+    writeFileSync(join(root, 'secret.txt'), 'TOPSECRET-VALUE-1234')
+    let linked = true
+    try { symlinkSync(join(root, 'secret.txt'), join(root, '.mrm', 'testdeps.json')) } catch { linked = false }   // unprivileged Windows cannot symlink
+    if (linked) { const r = loadManifest(root); assert.equal(r.state, 'missing'); assert.doesNotMatch(JSON.stringify(r), /TOPSECRET/) ; rmSync(join(root, '.mrm', 'testdeps.json')) }
+    writeFileSync(join(root, '.mrm', 'testdeps.json'), 'TOPSECRET-VALUE-1234 {')
+    const bad = loadManifest(root)
+    assert.equal(bad.state, 'invalid'); assert.doesNotMatch(JSON.stringify(bad), /TOPSECRET|Unexpected|position/)
+    assert.deepEqual(bad.errors, ['manifest is not valid JSON'])
+    writeFileSync(join(root, '.mrm', 'testdeps.json'), ' '.repeat(70000))
+    assert.equal(loadManifest(root).state, 'missing', 'oversize is refused before reading')
+  } finally { rmSync(root, {recursive: true, force: true}) }
 })
