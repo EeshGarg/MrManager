@@ -124,6 +124,17 @@ Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_
 ### Evidence ledger (`MIGRATION_SQL_V5`)
 
 Table `compute_jobs` (worker, job kind, snapshot id prefix of at most 12 chars, opaque repo label, queued/started/finished, transfer_s, exec_s, exit status, tests pass/fail, peak memory, optional local baseline). `recordJob(db, rec)` and `jobStats(db, {since, worker, job_kind})` (count, failures, failure_rate, median_exec_s, tests, time_saved_s against recorded local baselines) return `{ok: false, reason: 'ledger_unavailable'}` until V5 is applied. Wiring: apply `MIGRATION_SQL_V5` in the store after `MIGRATION_SQL`.
+## Running a job: `mr fleet-run`
+
+Owner-side CLI only (not an MCP tool, not an agent surface): `mr fleet-run --worker <name> --root <repo> --job <smoke|demo|install|test|build|validate|check>`. It wraps the external `fleet.mjs` (`status`, `send`, `run`) after these gates; any failure refuses with a closed reason code and nothing is sent or run:
+
+1. Config and registration: `mrlan.enabled`, `dispatch` not `disabled` (`auto` still needs `verified`), the repository is an APPROVED project, the worker is configured.
+2. Classification (same rules as `compute_lease`): the project has `remote: true`, its `max_classification` is below L3 and not above the worker's `allowed_classification`, and the job is in both `job_kinds` and the project's `trusted_job_kinds`.
+3. Schedule: `scheduleGate` (outside the window, or inside the 5 minute stop margin). A worker in downtime is never contacted.
+4. Capacity: one `status` probe. Available memory must be at least the 2 GiB reserve plus the job budget; unknown memory or a failed probe refuses (unknown is not capacity).
+
+Then `send` (fleet refuses tracked changes), `run`, and one ledger row through the owner op `compute_job_record` (daemon database; worker, job kind, snapshot prefix, project id as opaque label, transfer and exec seconds, exit status, test counts). A failed `send` is recorded with its status. Test counts come from `ℹ tests/pass/fail N` (or TAP `# ...`) lines in the output and are omitted, never zero, when absent. The schedule gate uses the default 10 minute estimate (the CLI has no ledger read). Output is JSON with a redacted tail; IPs, host names, user names, tokens and paths are masked. Exit codes: 0 success, 1 dispatched but failed, 3 refused.
+
 ## CLI, API and MCP (once wired)
 
 Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` and `fleet_plan` (project, read-only). None accepts a command; MCP exposes only these, never SSH or a shell.
