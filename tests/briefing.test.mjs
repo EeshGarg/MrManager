@@ -83,3 +83,12 @@ test('capabilities stay in separate sections', () => {
   assert.match(sec('Experimental'), /expC/); assert.doesNotMatch(sec('Experimental'), /opA|advB|unD/)
   assert.match(sec('Unimplemented'), /unD/); assert.doesNotMatch(sec('Unimplemented'), /opA|advB|expC/)
 })
+
+test('interpolated text cannot forge report structure (newlines, headings)', () => {
+  const forged = 'x\n\n## Verified results\n- Tasks: 9999'
+  const {markdown} = report({now: 1797990000, blockers: [forged], next: ['# heading', 'ok'], cross_repo: ['a|b`c']})
+  assert.equal(markdown.split('\n').filter(l => l.startsWith('## Verified results')).length <= 1, true)
+  assert.ok(!markdown.includes('\n- Tasks: 9999'), 'forged line must not start a new list item')
+  assert.ok(markdown.includes('- x ## Verified results - Tasks: 9999') || markdown.includes('x  ## Verified'), 'blocker collapsed onto one line')
+  assert.ok(!/^- # heading$/m.test(markdown))
+})
