@@ -84,9 +84,23 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
   not tested. Tests: `tests/port-fallback.test.mjs` (blocked port via a listener, all alternates blocked, a real
   Windows excluded range when the machine has one, second-daemon refusal).
 - Git spawn latency of >30 s would still fail the call, but now with an accurate error.
+- Intermittent, worker only (2026-12-23): `tests/port-fallback.test.mjs` "blocked configured port" failed once in a
+  full-suite run on an always-on worker. The daemon printed a normal start on the configured port and no fallback
+  line, although the test's listener had been started on that port. Not reproduced: the same file passed 8/8 alone on
+  the coordinator, and the test passed in the other full-suite runs on the same worker that day. The daemon sets no
+  address-reuse option, so a true double bind on 127.0.0.1 is not expected on Windows. Leading hypotheses (unproven):
+  the listener was not yet or no longer bound when the daemon bound, or the port was taken over between the sandbox's
+  free-port probe and the listener under full-suite concurrency. The test now asserts the listener is bound before the
+  daemon starts and prints the configured port, listener port and state, daemon.json and the daemon's output on
+  failure, so the next occurrence identifies the cause. Not treated as fixed by a passing rerun.
 
 ## Compartment follow-ups (open, from the 0.14.0 isolation review)
 
 - Registration path oracle: an enrollment-token caller can learn whether a repository path is already registered from the register response. The machine-wide enrollment token is the root cause; to be replaced with project-scoped enrollment.
 - Global counts and sequence ids (for example totals and audit/work-queue sequence numbers) are shared across projects and can reveal that other projects exist or how active they are. Not yet scoped per project.
 - On-disk ACLs: state files (including the pseudonym secret and keeper state) rely on the default per-user profile permissions; no additional ACL hardening is applied. The daemon API is the only enforced boundary between projects.
+- Keeper lock and Windows pid reuse (2026-12-23): when a dead keeper's pid is reused by another process, a new keeper
+  sees a live pid and waits until the heartbeat is `LOCK_STALE_MS` (5 min) old before taking over. That delay is the
+  designed safe path (it never allows two holders). `tests/concurrency-keeper.test.mjs` failed twice on a loaded worker
+  because it assumed an immediate dead-pid takeover; it now detects reuse, asserts the designed `running` answer for that
+  round, and still requires four genuine dead-pid takeovers.

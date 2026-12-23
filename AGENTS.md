@@ -201,4 +201,19 @@ Three tracks, each with its own branch namespace:
 - Compartment existence must not leak through search results, metadata, ordering or error messages: a foreign resource answers exactly like a nonexistent one (`E_NOT_FOUND`).
 - Administrative authority is not knowledge clearance. The owner token never doubles as a knowledge credential and is never exported to another service.
 - Council deliberation stays compartment-safe: a project justifies a plan only through the schema-bounded `basis` (closed enums and bounded numbers, no free text), and other projects see only the fields its author authorized with `council_metadata_policy` (default none). Authorizing metadata never lifts the pseudonym, and participating in governance never requires `public`.
-- Regression tests: `tests/compartments.test.mjs`, `tests/council-compartments.test.mjs`. Any new operation must be covered by its leak scan.
+- Classification tiers are owner-config restrictions, not preferences: `strict` is always restricted, never org-shared, never dispatched remotely and has a workqueue floor of L4; `elevated` is public only by an audited owner override, runs remotely only on `trusted_ip` workers (never automatically without explicit project opt-in) and has a floor of L3; `standard` (the default) may collaborate broadly within authorized access but this grants no credential, personal-data or sensitive-operational-data access and does not by itself change disclosure. Project names appear only in the owner's local config, never in this repository, and a tier is never shown to another project.
+- Regression tests: `tests/compartments.test.mjs`, `tests/classification-tiers.test.mjs`, `tests/council-compartments.test.mjs`. Any new operation must be covered by its leak scan.
+
+## 13. Constitution (owner-approved 2026-12-23)
+
+- The Usha Corporation Constitution is [docs/CONSTITUTION.md](docs/CONSTITUTION.md). Its legislative mechanics
+  (cadence, roster denominators, thresholds, missed-participation causes, immutable rules) live only in
+  `lib/constitution-rules.json`; `lib/constitution.mjs` (`threshold`, `review`, `sessionAt`) is the reference
+  implementation. `tests/constitution.test.mjs` fails if the document and the rules file diverge: change both together.
+- Status: `owner_approved` (rules version 1.0.0, approved by the owner as written on 2026-12-23). Its powers are
+  authoritative, subordinate to law, provider agreements and binding security requirements.
+- Supremacy order: applicable law, provider agreements and binding security requirements > U.S. constitutional
+  principles (adapted, see the Interpretation notes appendix) > the Constitution > legislation > operational policy
+  (this file, DevOps.md). The verbatim U.S. text is in `docs/constitution/US-CONSTITUTION.md`; never edit it except
+  to re-retrieve it from the National Archives.
+- Never change a threshold, the cadence or the immutable list without an owner-approved amendment.

@@ -2,6 +2,16 @@
 
 The council is the per-pool, once-an-hour process that decides how the advisory budget (100 points per pool per hour) is split between approved projects. Points are an internal authorization budget. They are not provider credits, and nothing is enforced by them. Everything in this guide is checked against `council.mjs`, `lib/ops.mjs`, `mr.mjs`, and the council handlers in `lib/daemon.mjs`.
 
+**Relationship to the 15-minute legislature (0.14).** The hourly council keeps running unchanged alongside the legislature (`docs/LEGISLATURE.md`). This is the least disruptive correct migration: allocation plans, carry-over and transfers keep their tested semantics and existing clients keep working. The two bodies decide different things:
+
+| Body | Decides |
+|---|---|
+| Hourly council (this guide) | The per-pool 100-point allocation plan for the next hour, and point transfers within the hour |
+| Legislature, mini sessions (:15/:30/:45) | Routine operational matters: temporary allocation adjustments, surplus transfers, compute scheduling, starvation, underutilization, balancing, temporary priorities, coordination, bottlenecks, referrals to a major session |
+| Legislature, major sessions (:00) and extraordinary sessions | Organization-wide allocation policy, policy, strategy, disputes, infrastructure, amendments, escalations |
+
+A legislative decision that should change an hourly plan names `implementation.mechanism: hourly_council`; representatives then carry it out through `propose`/`vote` here (nothing is applied automatically). Allocation plans are not voted in the :00 major session in this release; that would change the council's tested lifecycle and is left for a later, separately tested migration.
+
 Read this first:
 
 - A council with **no proposals** is a valid outcome. With no winning plan, the governing plan carries over unchanged.
@@ -176,6 +186,10 @@ All fields are optional and strictly bounded; unknown keys or any other value ar
 | `confidence` | `low`, `medium`, `high` |
 
 Other projects see **none** of it unless the author authorizes the field: `council_metadata_policy {fields: ["priority", "workload"]}` (a project sets its own; the owner may set any project; omit `fields` to read; `fields: []` revokes). The same per-field policy applies to public projects. Authorizing metadata never reveals identity: a restricted project stays a pseudonym. The author and the owner see the full basis. It is not written to audit details. Ballots, shares and chambers work exactly as before, so a restricted project can register, be seated, deliberate, propose and vote with no disclosure change.
+
+## 7b. Classification tiers (owner config)
+
+The owner may place projects in a `strict` or `elevated` tier with `classification_tiers: {strict: [...], elevated: [...]}` in config.json (a match is a case-insensitive project-id prefix or a repo-basename glob using `*`; strict wins; everything else is `standard`; restart the daemon after editing). Effects: strict projects are always pseudonyms, may authorize only `priority` and `blocked_on` basis fields, cannot publish to the org compartment and never run remotely; elevated projects need `override_tier: true` (audited) to become public, run remotely only on workers marked `trusted_ip: true` and never automatically unless `mrlan.projects.<id>.elevated_auto` is true. `mr classification_tiers` (owner only, not on MCP) lists the resolved tiers and consistency findings; `mr verify` fails if a strict project is public or remote-enabled. Tiers are never visible to other projects.
 
 ## 8. Transfer lifecycle
 

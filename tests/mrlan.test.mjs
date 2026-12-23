@@ -91,19 +91,19 @@ test('duplicate job_key prevented, idempotent for same project, including concur
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })
 
-test('capacity refusal, 2 GiB reserve and sustained cap', async () => {
+test('capacity refusal, reserve max(2 GiB, 10% of RAM) and sustained cap', async () => {
   const {db, cfg} = await ready()
   const big = M.listWorkers(db, cfg, T)[0]
   assert.equal(big.max_sustained_cpus, 24, 'default cap is 50% of visible cpus')
-  assert.equal(big.admissible.mem_mb, 40000 - 2048)
+  assert.equal(big.admissible.mem_mb, 40000 - 5700, '10% of the 57000 MiB total is kept free')
   assert.equal(M.acquireLease(db, base({cfg, cpus: 25, job_key: 'k1'})).reason, 'insufficient_capacity')
-  assert.equal(M.acquireLease(db, base({cfg, mem_mb: 40000 - 2047, job_key: 'k2'})).reason, 'insufficient_capacity')
-  assert.equal(M.acquireLease(db, base({cfg, mem_mb: 40000 - 2048, job_key: 'k3', cpus: 8})).ok, true)
+  assert.equal(M.acquireLease(db, base({cfg, mem_mb: 40000 - 5699, job_key: 'k2'})).reason, 'insufficient_capacity')
+  assert.equal(M.acquireLease(db, base({cfg, mem_mb: 40000 - 5700, job_key: 'k3', cpus: 8})).ok, true)
   const capped = await ready(mkcfg({}, {max_sustained_cpus: 6}))
   assert.equal(M.listWorkers(capped.db, capped.cfg, T)[0].max_sustained_cpus, 6)
   assert.equal(M.acquireLease(capped.db, base({cfg: capped.cfg, cpus: 7})).reason, 'insufficient_capacity')
   const low = await ready(mkcfg({}, {reserve_mem_mb: 10}))
-  assert.equal(M.listWorkers(low.db, low.cfg, T)[0].admissible.mem_mb, 40000 - 2048, 'reserve cannot be lowered')
+  assert.equal(M.listWorkers(low.db, low.cfg, T)[0].admissible.mem_mb, 40000 - 5700, 'reserve cannot be lowered')
 })
 
 test('no oversubscription: active leases are subtracted, one job per worker by default', async () => {
@@ -533,7 +533,7 @@ test('memory reserve stays at the stricter 2 GiB (owner minimum 1 GB is looser)'
   const c = M.normalizeConfig(fcfg({precision: {reserve_mem_mb: 1024, cpu_logical: 48}}))
   assert.equal(c.workers.precision.reserve_mem_mb, 2048)
   const cfg = fcfg({bessie: {allowed_classification: 'L1', cpu_logical: 8}})
-  const f = await fleet('2026-12-23T12:00', cfg, {bessie: status({LogicalProcessors: 8, AvailableMiB: 2048 + 4000})})   // 1 GB-style headroom would admit 6 GiB; 2 GiB reserve leaves 4000
+  const f = await fleet('2026-12-23T12:00', cfg, {bessie: status({LogicalProcessors: 8, TotalMiB: 16384, AvailableMiB: 2048 + 4000})})   // 1 GB-style headroom would admit 6 GiB; 2 GiB reserve leaves 4000
   assert.equal(M.acquireLease(f.db, base({cfg, now: T, mem_mb: 4096})).reason, 'insufficient_capacity')
   assert.equal(M.acquireLease(f.db, base({cfg, now: T, mem_mb: 3500, job_kind: 'smoke'})).ok, true)
 })
