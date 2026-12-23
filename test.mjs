@@ -116,7 +116,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   }
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.7.0', JSON.stringify(ins))
+    assert.equal(ins.installed, '0.7.1', JSON.stringify(ins))
     const disc = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8'))
     assert.equal(disc.daemon.running, true)
     assert.ok(!/[a-f0-9]{64}/.test(JSON.stringify(disc)), 'discovery has no secrets')
@@ -188,10 +188,23 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     const post = () => fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
     assert.equal((await post()).data.recorded, true)
     assert.equal((await post()).data.replayed, true)
+    // Review regressions: same key + different arguments conflicts; enrollment cannot rotate an existing key.
+    const post2 = await fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e2', tokens: 7})}).then(r => r.json())
+    assert.equal(post2.error.code, 'E_CONFLICT')
+    const enroll = JSON.parse(readFileSync(join(root, 'config', 'credentials', 'enroll.secret'), 'utf8')).value
+    const hijack = await fetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: A, provider: 'claude', session: 'x1'})}).then(r => r.json())
+    assert.equal(hijack.data.status, 'KEY_EXISTS')
+    assert.equal(hijack.data.key, null)
+    assert.equal(installed(A, 'health').project, ids.a, 'original key still valid')
+    const unc = await fetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: '\\\\server\\share', provider: 'claude', session: 'x2'})}).then(r => r.json())
+    assert.equal(unc.error.code, 'E_INVALID')
     assert.equal((await fetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
     assert.equal(installed(A, 'economics').self_reported.rows[0].tokens_per_task, 50)
     assert.ok(installed(A, 'checkpoint', '--label', 'pause', '--summary', 'halfway').id)
 
+    const stopped = installed(root, 'daemon', 'stop')
+    assert.equal(stopped.stopped, true)
+    assert.equal(stopped.forced, undefined, 'graceful shutdown, no forced kill')
     const un = installed(root, 'uninstall')
     assert.equal(un.uninstalled, true)
     assert.ok(!existsSync(join(root, 'app')) && existsSync(join(root, 'data', 'manager.sqlite')) && existsSync(join(root, 'config', 'config.json')))

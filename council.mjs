@@ -107,6 +107,7 @@ export function apply(s, actor, op, a, now) {
     check(a.note === undefined || words(a.note) <= MAX_WORDS, 'note must be at most 150 words')
     const id = String(Object.keys(s.requests).length + 1)
     check(Number(id) <= MAX_REQUESTS, 'request limit reached', 'E_RATE_LIMIT')
+    check(Object.values(s.requests).filter(r => r.to === actor).length < 20, 'at most 20 requests per project per hour', 'E_RATE_LIMIT')
     s.requests[id] = {from: a.from, to: actor, points: a.points, note: a.note ?? null, status: 'REQUESTED', at: now}
     return {id}
   } else if (op === 'respond') {
