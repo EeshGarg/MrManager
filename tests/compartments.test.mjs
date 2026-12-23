@@ -3,7 +3,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {OPS} from '../lib/ops.mjs'
-import {PSEUDO} from '../lib/compartments.mjs'
+import {PSEUDO, makeViewer, pseudonym, order} from '../lib/compartments.mjs'
+import {writeFileSync, mkdirSync, realpathSync} from 'node:fs'
+import {join, basename} from 'node:path'
 import {sandbox} from './helpers/sandbox.mjs'
 
 const SECRET_TEXT = 'ZEBRA-CLASSIFIED-STATEMENT'
@@ -160,5 +162,85 @@ test('making a project public reveals its real id; making it restricted again hi
     assert.ok(JSON.stringify((await w.beta.call('council')).data).includes(w.alpha.id))
     await w.d.api(w.sb.owner, 'project_disclosure', {project: w.alpha.id, disclosure: 'restricted'})
     assert.deepEqual(leaks(JSON.stringify((await w.beta.call('council')).data), w.alpha).filter(s => s === w.alpha.id), [])
+  } finally { await w.sb.cleanup() }
+})
+
+// ---- v0.14 review findings ----
+const keeperFile = (w, project, o) => {
+  const dir = join(w.sb.paths.state, 'keepers'); mkdirSync(dir, {recursive: true})
+  writeFileSync(join(dir, `keeper-${project}.json`), JSON.stringify({project, kind: 'keeper', registered: true, last_cycle_ms: Date.now(), version: '0', ...o}))
+}
+const fragments = dir => [dir, dir.replace(/\\/g, '/'), basename(dir)]
+
+test('keepers: a restricted project exposes only pseudonym and liveness (no root, pid, last_result), even with the username redaction in play', async () => {
+  const w = await world()
+  try {
+    keeperFile(w, w.alpha.id, {root: w.alpha.dir, pid: 424242, last_result: 'quokkasecret ' + w.alpha.dir})
+    keeperFile(w, w.beta.id, {root: w.beta.dir, pid: 5150})
+    keeperFile(w, 'unrecorded0123456789', {root: join(w.alpha.dir, 'sub'), pid: 777001, last_result: 'quokkasecret'})
+    for (const tok of [w.beta.key, w.gamma.key, w.sb.enroll]) {
+      const r = await w.d.api(tok, 'keepers')
+      const s = JSON.stringify(r.json)
+      for (const f of fragments(w.alpha.dir)) assert.ok(!s.toLowerCase().includes(f.toLowerCase()), 'keepers leaked ' + f)
+      assert.deepEqual(leaks(s, w.alpha), [])
+      assert.ok(!s.includes('424242') && !s.includes('777001') && !s.includes('unrecorded0123456789'))
+    }
+    const rows = (await w.d.api(w.beta.key, 'keepers')).data.keepers
+    const a = rows.find(k => PSEUDO.test(k.project))
+    assert.deepEqual(Object.keys(a).sort(), ['alive', 'kind', 'project', 'registered'])
+    assert.equal(rows.find(k => k.project === w.beta.id).pid, 5150, 'a project still sees its own keeper')
+    assert.equal(JSON.stringify((await w.d.api(w.sb.owner, 'keepers')).data).includes(w.alpha.id), true, 'owner view unchanged')
+  } finally { await w.sb.cleanup() }
+})
+
+test('a linked worktree outside the root is scrubbed from every non-owner op', async () => {
+  const w = await world()
+  try {
+    const main = w.sb.repo('wtmain', 'repos', {commit: true})
+    const wt = join(w.sb.root, 'elsewhere', 'wtquokkalinked')
+    mkdirSync(join(w.sb.root, 'elsewhere'), {recursive: true})
+    w.sb.git(main, 'worktree', 'add', '-q', wt, '-b', 'wtb')
+    const r = await w.d.api(w.sb.enroll, 'register', {root: main, worktree: wt, provider: 'claude', session: 's-wt'})
+    assert.equal(r.ok, true, JSON.stringify(r.json))
+    const hidden = {id: r.data.project, dir: main, wt}
+    const names = Object.keys(OPS).filter(n => OPS[n].auth !== 'owner' && n !== 'register' && n !== 'shutdown')
+    keeperFile(w, hidden.id, {root: wt, pid: 99123})
+    for (const op of names) {
+      const s = JSON.stringify((await w.d.api(w.beta.key, op, {})).json ?? '')
+      for (const f of [wt, wt.replace(/\\/g, '/'), 'wtquokkalinked', hidden.id, main, 'wtmain']) assert.ok(!s.toLowerCase().includes(f.toLowerCase()), `${op} leaked ${f}`)
+    }
+    // the viewer itself scrubs worktrees passed in the hidden rows
+    const v = makeViewer({secret: 'k', hidden: [{id: 'p1', root: 'C:\\x\\root', worktrees: ['C:\\y\\wt-one', 'D:/z/wt-two']}]})
+    assert.ok(!JSON.stringify(v.scrub({a: 'C:\\y\\wt-one\\f and D:\\z\\wt-two'})).match(/wt-one|wt-two/))
+  } finally { await w.sb.cleanup() }
+})
+
+test('pseudonyms are 12 hex chars and a collision fails closed', () => {
+  assert.match(pseudonym('s', 'x'), /^member-[0-9a-f]{12}$/)
+  assert.match(pseudonym('s', 'x'), PSEUDO)
+  assert.equal(PSEUDO.test('member-0123abcd'), false)
+  // two distinct ids sharing a pseudonym must throw rather than silently map to the wrong project
+  assert.throws(() => makeViewer({secret: 's', pseudo: () => 'member-000000000000', hidden: [{id: 'a', root: '/r1/aaaa'}, {id: 'b', root: '/r2/bbbb'}]}), {code: 'E_INTERNAL'})
+})
+
+test('ordering: objects keyed by pseudonyms and arrays of pseudonymous ids are sorted by the shown value', () => {
+  const o = order({roster: {'member-bbbbbbbbbbbb': 1, 'real-public': 2, 'member-aaaaaaaaaaaa': 3}, projects: [{id: 'member-ffffffffffff'}, {id: 'member-000000000000'}], epoch: 5, list: [{id: 'z'}, {id: 'a'}]})
+  assert.deepEqual(Object.keys(o.roster), ['member-aaaaaaaaaaaa', 'member-bbbbbbbbbbbb', 'real-public'])
+  assert.deepEqual(o.projects.map(x => x.id), ['member-000000000000', 'member-ffffffffffff'])
+  assert.deepEqual(o.list.map(x => x.id), ['z', 'a'], 'arrays with no pseudonym keep their order')
+})
+
+test('council and reconcile as a non-owner are ordered by the shown value, not by real id or recency', async () => {
+  const w = await world()
+  try {
+    const c = (await w.d.api(w.beta.key, 'council')).data
+    const check = v => {
+      if (Array.isArray(v)) return v.forEach(check)
+      if (v && typeof v === 'object') { const ks = Object.keys(v).filter(k => PSEUDO.test(k)); assert.deepEqual(ks, [...ks].sort()); Object.values(v).forEach(check) }
+    }
+    check(c)
+    const rec = (await w.d.api(w.beta.key, 'reconcile')).data
+    const ids = (rec?.projects ?? []).map(p => p.id).filter(i => PSEUDO.test(i))
+    assert.deepEqual(ids, [...ids].sort())
   } finally { await w.sb.cleanup() }
 })
