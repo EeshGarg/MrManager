@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+- Property and fuzz tests (`tests/property-*.test.mjs`, seeded, replay with `MR_PROP_SEED`): schema validation over every op, basis, compartment scrub, channel sanitizer and council invariants. Fix found by them: `makeViewer` now scrubs upper-case hidden ids and paths with mixed or doubled separators, and replaces paths before bare ids even when the path pattern is shorter.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
