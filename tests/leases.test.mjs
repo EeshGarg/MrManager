@@ -205,8 +205,8 @@ test('input validation', () => {
 })
 
 test('OPS_FRAGMENT and handlers', () => {
-  assert.deepEqual(Object.keys(L.OPS_FRAGMENT), ['lease_request', 'lease_renew', 'lease_release', 'lease_list', 'lease_admit'])
-  for (const o of Object.values(L.OPS_FRAGMENT)) assert.notEqual(o.auth, 'owner')
+  assert.deepEqual(Object.keys(L.OPS_FRAGMENT), ['lease_request', 'lease_renew', 'lease_release', 'lease_list', 'lease_admit', 'browser_hold', 'browser_hold_set'])
+  for (const [k, o] of Object.entries(L.OPS_FRAGMENT)) if (k !== 'browser_hold_set') assert.notEqual(o.auth, 'owner')   // only the hold switch is owner-only
   validate(L.OPS_FRAGMENT.lease_request.input, {priority: 0, purpose: 'gate', cpu_pct: 50, io: 'high', ttl_s: 3600})
   assert.throws(() => validate(L.OPS_FRAGMENT.lease_request.input, {priority: 0, purpose: 'x', ttl_s: 3601}), {code: 'E_INVALID'})
   assert.throws(() => validate(L.OPS_FRAGMENT.lease_request.input, {priority: 0, purpose: 'x', command: 'rm'}), {code: 'E_INVALID'})
@@ -321,4 +321,127 @@ test('prune removes old finished leases and observations, never live ones', () =
   assert.equal(c.db.prepare('SELECT COUNT(*) n FROM leases WHERE id=?').get(keepRelease.lease.id).n, 1)
   assert.ok(p.observations >= 2); assert.ok(obsRows(c.db).every(o => o.t >= 1100 + 7 * 86400 + 1 - 7 * 86400))
   assert.deepEqual(L.prune(setup().db, {now: 5}), {leases: 0, observations: 0})   // works without the observations table
+})
+
+
+// ---- browser scheduling (P0 Windows lockout incident) ----
+function setup4(hold) {
+  const c = setup()
+  c.db.exec(L.MIGRATION_SQL_V3); c.db.exec(L.MIGRATION_SQL_V4)
+  if (hold === false) L.setBrowserHold(c.db, {on: false, reason: 'remediated', by: 'owner', now: 1})
+  return c
+}
+const breq = (c, o) => req(c, {class: 'browser', browser_reuse: true, max_browsers: 1, purpose: 'e2e', ...o})
+
+test('browser hold defaults ON when the table is missing; browser requests and admits are denied', () => {
+  const c = setup()                                                              // no V4
+  assert.deepEqual([L.browserHold(c.db).on, L.browserHold(c.db).source], [true, 'default'])
+  const r = breq(c, {})
+  assert.equal(r.decision, 'denied'); assert.deepEqual(r.reasons, ['browser_hold'])
+  const a = L.admit(c.db, {project: 'alpha', priority: 3, heavy: false, class: 'browser'})
+  assert.equal(a.ok, false); assert.equal(a.reason, 'browser_hold')
+  assert.equal(req(c, {cpu_pct: 5}).decision, 'granted')                          // general work unaffected
+  assert.throws(() => L.setBrowserHold(c.db, {on: false, reason: 'x', by: 'o', now: 1}), /MIGRATION_SQL_V4/)
+})
+
+test('V4 seeds the hold ON; P0 browser requests and admits are blocked, not waived', () => {
+  const c = setup4()
+  assert.equal(L.browserHold(c.db).on, true); assert.equal(L.browserHold(c.db).source, 'table')
+  const r = breq(c, {priority: 0})
+  assert.equal(r.decision, 'denied'); assert.deepEqual(r.reasons, ['browser_hold'])
+  assert.equal(c.db.prepare('SELECT COUNT(*) n FROM leases').get().n, 0)
+  const a = L.admit(c.db, {project: 'alpha', priority: 0, heavy: true, class: 'browser'})
+  assert.equal(a.ok, false); assert.equal(a.reason, 'browser_hold')
+  assert.equal(L.admit(c.db, {project: 'alpha', priority: 0, heavy: true}).ok, true)
+  // even undeclared browser fields are denied by hold first (not E_INVALID)
+  assert.deepEqual(req(c, {class: 'browser', priority: 0}).reasons, ['browser_hold'])
+})
+
+test('hold off: one browser lease machine-wide, others queue by priority and promote on release', () => {
+  const c = setup4(false)
+  const a = breq(c, {})
+  assert.equal(a.decision, 'granted'); assert.equal(a.lease.class, 'browser'); assert.equal(a.lease.browser_reuse, true); assert.equal(a.lease.max_browsers, 1)
+  const b = breq(c, {project: 'beta', priority: 4}), d = breq(c, {project: 'gamma', priority: 1})
+  assert.equal(b.decision, 'queued'); assert.ok(b.reasons.includes('browser_concurrency'))
+  assert.equal(d.decision, 'queued')
+  assert.equal(req(c, {project: 'delta', cpu_pct: 5}).decision, 'granted')       // non-browser work is not blocked by the browser slot
+  const r = L.release(c.db, c.base({project: 'alpha', id: a.lease.id}))
+  assert.deepEqual(r.promoted, [d.lease.id])                                      // higher priority first
+  assert.equal(states(c.db)[b.lease.id], 'queued')
+  assert.equal(c.db.prepare("SELECT COUNT(*) n FROM leases WHERE class='browser' AND state='active'").get().n, 1)
+})
+
+test('max_browser_leases policy is honoured', () => {
+  const c = setup4(false)
+  const pol = {policy: {max_browser_leases: 2}}
+  assert.equal(breq(c, pol).decision, 'granted')
+  assert.equal(breq(c, {project: 'beta', ...pol}).decision, 'granted')
+  assert.equal(breq(c, {project: 'gamma', ...pol}).decision, 'queued')
+})
+
+test('fresh-profile-per-test browser leases are denied unless policy allows', () => {
+  const c = setup4(false)
+  for (const o of [{browser_reuse: false}, {max_browsers: 2}, {browser_reuse: false, max_browsers: 4}]) {
+    const r = breq(c, o)
+    assert.equal(r.decision, 'denied'); assert.deepEqual(r.reasons, ['fresh_profile_per_test_disallowed'])
+  }
+  assert.equal(c.db.prepare('SELECT COUNT(*) n FROM leases').get().n, 0)
+  const ok = breq(c, {browser_reuse: false, max_browsers: 3, policy: {allow_fresh_profiles: true}})
+  assert.equal(ok.decision, 'granted'); assert.equal(ok.lease.browser_reuse, false); assert.equal(ok.lease.max_browsers, 3)
+})
+
+test('browser declarations are validated; non-browser leases cannot carry them', () => {
+  const c = setup4(false)
+  assert.throws(() => req(c, {class: 'browser', purpose: 'e2e'}), {code: 'E_INVALID'})                       // browser_reuse undeclared
+  assert.throws(() => req(c, {class: 'browser', browser_reuse: true, purpose: 'e2e'}), {code: 'E_INVALID'}) // max_browsers undeclared
+  assert.throws(() => breq(c, {max_browsers: 5}), {code: 'E_INVALID'})
+  assert.throws(() => breq(c, {max_browsers: 0}), {code: 'E_INVALID'})
+  assert.throws(() => req(c, {class: 'firefox'}), {code: 'E_INVALID'})
+  assert.throws(() => req(c, {browser_reuse: true}), {code: 'E_INVALID'})
+})
+
+test('turning the hold on again blocks new browser leases, reports live ones, and keeps queued ones from promoting', () => {
+  const c = setup4(false)
+  const a = breq(c, {}), q = breq(c, {project: 'beta'})
+  assert.equal(q.decision, 'queued')
+  const h = L.setBrowserHold(c.db, {on: true, reason: 'regression', by: 'owner', now: 1001})
+  assert.equal(h.on, true); assert.equal(h.by, 'owner'); assert.deepEqual(h.live_browser_leases.map(x => x.id), [a.lease.id, q.lease.id].filter(id => states(c.db)[id] === 'active' || states(c.db)[id] === 'yield_requested'))
+  assert.equal(breq(c, {project: 'gamma'}).decision, 'denied')
+  L.release(c.db, c.base({project: 'alpha', id: a.lease.id}))
+  assert.equal(states(c.db)[q.lease.id], 'queued')                                // held: not promoted
+  L.setBrowserHold(c.db, {on: false, reason: 'ok', by: 'owner', now: 1002})
+  assert.deepEqual(L.promote(c.db, 1003, sample()).granted, [q.lease.id])
+})
+
+test('setBrowserHold validates input', () => {
+  const c = setup4()
+  assert.throws(() => L.setBrowserHold(c.db, {on: 'yes', reason: 'x', by: 'o', now: 1}), {code: 'E_INVALID'})
+  assert.throws(() => L.setBrowserHold(c.db, {on: false, reason: '', by: 'o', now: 1}), {code: 'E_INVALID'})
+  assert.throws(() => L.setBrowserHold(c.db, {on: false, reason: 'x', by: '', now: 1}), {code: 'E_INVALID'})
+})
+
+test('observations record class', () => {
+  const c = setup4()
+  breq(c, {}); req(c, {cpu_pct: 1}); L.admit(c.db, {project: 'alpha', priority: 3, heavy: true, class: 'browser', now: 1000})
+  const o = c.db.prepare('SELECT kind, class, decision FROM observations ORDER BY id').all().map(r => ({...r}))
+  assert.deepEqual(o, [{kind: 'request', class: 'browser', decision: 'denied'}, {kind: 'request', class: 'general', decision: 'granted'}, {kind: 'admit', class: 'browser', decision: 'blocked'}])
+})
+
+test('browser ops schemas and handlers', () => {
+  const ops = L.OPS_FRAGMENT
+  assert.equal(ops.browser_hold.auth, 'any'); assert.ok(!ops.browser_hold.mutation)
+  assert.equal(ops.browser_hold_set.auth, 'owner'); assert.equal(ops.browser_hold_set.mutation, true)
+  const ok = {priority: 3, purpose: 'e2e', class: 'browser', browser_reuse: true, max_browsers: 1}
+  validate(ops.lease_request.input, ok)
+  assert.throws(() => validate(ops.lease_request.input, {...ok, max_browsers: 5}))
+  assert.throws(() => validate(ops.lease_request.input, {...ok, class: 'other'}))
+  validate(ops.lease_admit.input, {priority: 0, class: 'browser'})
+  const c = setup4()
+  const h = L.createHandlers({db: c.db, now: () => 2000, hw: () => sample()})
+  assert.equal(h.browser_hold({}).on, true)
+  assert.equal(h.lease_request({project: 'alpha'}, ok).reasons[0], 'browser_hold')
+  assert.equal(h.lease_admit({project: 'alpha'}, {priority: 0, class: 'browser'}).reason, 'browser_hold')
+  assert.equal(h.browser_hold_set({}, {on: false, reason: 'verified in disposable env'}).on, false)
+  assert.equal(h.lease_request({project: 'alpha'}, ok).decision, 'granted')
+  assert.equal(h.lease_request({project: 'beta'}, ok).decision, 'queued')
 })
