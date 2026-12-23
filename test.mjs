@@ -116,7 +116,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   }
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.7.1', JSON.stringify(ins))
+    assert.equal(ins.installed, '0.8.0', JSON.stringify(ins))
     const disc = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8'))
     assert.equal(disc.daemon.running, true)
     assert.ok(!/[a-f0-9]{64}/.test(JSON.stringify(disc)), 'discovery has no secrets')
@@ -201,6 +201,15 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     assert.equal((await fetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
     assert.equal(installed(A, 'economics').self_reported.rows[0].tokens_per_task, 50)
     assert.ok(installed(A, 'checkpoint', '--label', 'pause', '--summary', 'halfway').id)
+    const hwx = installed(A, 'hardware')
+    assert.ok(hwx.cpu_count > 0 && hwx.mem_free_ratio > 0, JSON.stringify(hwx))
+    const st = installed(A, 'staffing', '--level', '3', '--active', 'development=4', '--queue', 'development=20')
+    assert.equal(st.level, 3, JSON.stringify(st))
+    // Sandbox clock is in 2027, after the Rapid Fire policy window: falls back to the 1x ceiling by design.
+    assert.equal(st.per_role.development.authorized, 10, JSON.stringify(st.per_role))
+    assert.ok(st.reasons.some(r => r.startsWith('rapid_fire_inactive')))
+    assert.ok(st.per_role.development.recommended <= st.per_role.development.authorized)
+    assert.equal(installed(A, 'staffing', '--level', '2').error.code, 'E_INVALID')
 
     const stopped = installed(root, 'daemon', 'stop')
     assert.equal(stopped.stopped, true)
