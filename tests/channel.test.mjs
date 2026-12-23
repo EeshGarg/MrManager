@@ -167,3 +167,14 @@ test('readNew never skips a same-second file that sorts before one already seen'
     assert.deepEqual(readNew(t.dir, cursor, {subs: ['requests']}).map(x => x.name), ['2026-12-23T010000Z-x-000000-a.md'])
   } finally { t.cleanup() }
 })
+
+import {sanitize as sanitizeX, scrub as scrubX} from '../lib/channel.mjs'
+test('sanitize rejects UNC/POSIX paths, IPs, hostnames and credential assignments', () => {
+  for (const bad of ['\\\\fileserver\\share\\x', 'see /opt/app/conf', 'at /tmp', 'host 192.168.1.20', 'addr fe80::1', 'addr 2001:db8:0:0:0:0:0:1', 'go to build.example.com now', 'node1.corp.lan', 'password=hunter2', 'API_KEY: abc123', 'secret = x', 'token:abc'])
+    assert.equal(sanitizeX(bad).ok, false, bad)
+})
+test('sanitize leaves versions, file names, times and plain prose intact', () => {
+  for (const good of ['version 0.9.1', 'edit lib/ops.mjs', 'tests/foo.test.mjs passes', 'at 10:20:30 UTC', 'and/or either', 'utc: 2026-12-22T10:20:30.000Z', 'std::vector', 'tokens per point', 'https is fine'])
+    assert.equal(sanitizeX(good).ok, true, good)
+  assert.equal(scrubX('x 10.0.0.1 y').includes('10.0.0.1'), false)
+})
