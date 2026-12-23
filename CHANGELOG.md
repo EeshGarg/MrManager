@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.9.1 - 2026-12-22
+
+- Fix: `report` and `error` rejected `<role>.<model>.` event ids, so every live productivity report failed with E_INVALID. Dots are now allowed.
+- Fix: calling `mr.cmd` by its quoted full path from Git Bash, with quoted arguments and a profile path containing a space, broke in cmd.exe. Discovery now publishes `cli.sh` with usage guidance.
+- Regression tests for both (`tests/regression-cli.test.mjs`).
+
+## 0.9.0 - 2026-12-22
+
+- Staffing advice uses measured productivity samples (`lib/productivity.mjs`): pool-level, tasks self-reported, usage provider-measured.
+- The daemon watches the coordination channel every minute (`lib/channelwatch.mjs`). `mr channel [--addressed]` returns metadata only and flags unsafe posts.
+- Passed plans adapt across roster changes (`carried:adapted`) instead of resetting to baseline.
+- `status` degrades gracefully under clock skew.
+- Upstream ledger audited: 8 repos, all MIT or Apache-2.0. Ideas adopted, no code copied.
+
 ## 0.8.1 - 2026-12-22
 
 Fixes from a 34-case adversarial council suite (tests/council-adversarial.test.mjs, 85 tests total).

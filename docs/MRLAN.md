@@ -1,0 +1,116 @@
+# MrLAN compute-fleet adapter (optional)
+
+`lib/mrlan.mjs` lets Mr. Manager *account for* a LAN compute fleet driven by the standalone MrLAN dispatcher (`fleet.mjs`). It is **disabled by default** and is policy and bookkeeping only: it never dispatches a job, opens SSH, runs a command, changes an ACL or deletes a remote file. The repository is public; host names, addresses, accounts, drive letters and sizes live in runtime config only.
+
+## Purpose
+
+- A separate **compute pool** (`pool: "compute"`). It is never mixed with the `claude`/`codex` token pools, their council points, votes or transfers. Token accounting and compute accounting are measured separately and are only coordinated by the caller.
+- Worker inventory and health, capacity, job leases, heartbeats, storage volumes, snapshot records and compute usage.
+- Automatic local fallback whenever remote capacity is unknown, refused or lost.
+
+## Configuration
+
+```json
+{"mrlan": {
+  "enabled": false,
+  "fleet": "<path to fleet.mjs>",
+  "dispatch": "disabled",
+  "verified": false,
+  "job_kinds": ["build", "test"],
+  "workers": {"<name>": {"allowed_classification": "L1", "cpu_logical": 96, "max_sustained_cpus": 24, "max_jobs": 1,
+    "volumes": [{"id": "<id>", "root": "<dir>", "media": "nvme|hdd", "min_free_gib": 25, "max_parallel_io": 1, "max_classification": "L1", "dirs": ["..."]}]}},
+  "projects": {"<project-id>": {"remote": true, "max_classification": "L1", "trusted_job_kinds": ["build"]}},
+  "quota": {"project_mb": 4096, "global_mb": 16384}, "snapshot_ttl_s": 86400, "job_retention_s": 86400, "stage_dir": "<local staging dir>"}}
+```
+
+- `dispatch`: `disabled` (default) | `manual` | `auto`. `auto` is **refused** (effective mode `disabled`, `auto_refused: true`) unless `mrlan.verified === true`. **The owner sets `verified` themselves, only after the checklist below.** Nothing in Mr. Manager sets it.
+- With `enabled: false` (default) `compute_status` and `compute_storage` return `{enabled: false, ...}` and every mutation throws `E_UNAVAILABLE`. With `dispatch: disabled` leases are refused with `E_UNAVAILABLE`; `manual` allows reservations that the owner executes by hand.
+- `allowed_classification` is each worker's ceiling, `L0`-`L4`, default `L1`.
+- `job_kinds` is the owner allow-list; it can only contain the fleet's fixed job names (`smoke demo install test build validate check`). A project may use only the intersection with its own `trusted_job_kinds`.
+- `projects[id].remote` must be `true`; without it leases are refused and the caller runs locally. `max_classification` defaults to `L1`.
+
+## Safety model
+
+- **No arbitrary shell.** Leases carry an opaque `job_key`, a `job_kind` from the allow-list, resource sizes, a classification and an optional checkpoint label. All schemas are `additionalProperties: false`; `command`/`script` fields are rejected, as are unknown fields passed to the library. The only subprocess the module can start is `node <fleet> status <worker>` (`fleetRunner`), with a fixed argument shape and no shell.
+- **Classification.** `L3` and `L4` are never remote. A lease or snapshot above the project ceiling, the worker ceiling or a volume's `max_classification` is refused. Repositories at `L2` or above are never *automatically* dispatched (`dispatchPlan(...).automatic_eligible` is false). Note that `fleet.mjs send` transfers tracked files, secrets included: review before any transfer.
+- **Unknown is not available.** Missing, stale (> 120 s), unreachable or null CPU load, CPU, memory or volume telemetry gives `admissible_slots: 0` and 0 admissible space.
+- **Memory reserve.** Admissible memory is `mem_available - 2 GiB` (floored at 0), matching the fleet's own admission check (free >= 2 GiB + job budget; 512 MiB for `smoke`/`demo`, 3 GiB otherwise). The reserve can be raised per worker, never lowered. The requested memory is raised to the job budget.
+- **Sustained cap.** CPUs are placed against the **visible** count only, capped at `max_sustained_cpus`, default **50% of visible CPUs**, and by idle CPUs (`1 - cpu_load`). Keep the cap low on a worker with a cooling restriction until it is repaired. Active leases are subtracted, so workers are never oversubscribed. `max_jobs` (default 1) mirrors the fleet's one managed job per worker account.
+- **Duplicate prevention.** `acquireLease` runs in one `BEGIN IMMEDIATE` transaction (or a `SAVEPOINT` inside an open one) and a partial unique index allows one active lease per `job_key`. The same project asking again gets the existing lease back; another project is refused (`duplicate_job`).
+- **Deterministic placement.** The worker/volume with the most admissible headroom (CPUs, then memory, then volume space) wins; ties go to the lowest name.
+
+## Processor groups
+
+Windows splits more than 64 logical processors into processor groups, and a process normally sees one group. A worker can therefore report 96 logical CPUs in hardware but only 48 to processes. The adapter records both (`cpu_logical` from config, `cpu_visible` from fleet status) and places work against `cpu_visible` only. The fleet's status uses `[Environment]::ProcessorCount`, i.e. the visible count. To verify on the worker: run `node -e "console.log(require('os').availableParallelism())"` and compare with `Get-CimInstance Win32_ComputerSystem | select NumberOfLogicalProcessors` and `(Get-CimInstance Win32_Processor).NumberOfLogicalProcessors`. Investigation note: this is the expected symptom of a two-group machine, but it is unconfirmed here; whether processes can be made group-aware (for example by launching with a group affinity) is a question for the fleet, not for this module.
+
+## Worker inventory, probing and health
+
+`createProbe({db, cfg, runner, now})` calls the injected runner with `['status', name]` (`node fleet.mjs status <worker>`, read-only). Results are cached 30 s; after a failure the next probe waits 30, 60, 120, ... seconds, capped at 600 s. Probes run only when `refresh()` is called (the coordinator drives it from its tick); there are no retry loops. fleet.mjs prints the status with `console.log(name, object)`; `parseStatus` accepts that output and plain JSON. Each worker is reported as `{name, reachable, cpu_logical, cpu_visible, mem_total, mem_available, disk_free, last_seen, state}` (MiB), plus `cpu_load`, `allowed_classification`, `max_sustained_cpus`, `admissible_slots`, `admissible` and `volumes`. States: `ok`, `unknown_capacity`, `unreachable`, `stale`, `unknown`.
+
+## Storage volumes
+
+Policy only; the fleet and the owner create directories and apply permissions.
+
+Per worker, `volumes` is a list of `{id, root, media, min_free_gib, dirs, max_parallel_io?, max_classification?, local?}`. A typical layout is an NVMe volume for active work (`jobs snapshots builds dependencies cache indexing temporary artifacts`, floor 25 GiB) and an HDD volume for sequential and inactive data (`archives compressed-history completed-jobs historical-indexes`, floor 10 GiB, `max_parallel_io: 1`), each under a dedicated directory. A volume named `C` is ignored: the profile drive is never used for active job storage once volumes are configured.
+
+| workload class | media | directory |
+|---|---|---|
+| `compile` | NVMe | `builds` |
+| `extract` | NVMe | `snapshots` |
+| `dependency_install` | NVMe | `dependencies` |
+| `temporary` | NVMe | `temporary` |
+| `live_index` | NVMe | `indexing` |
+| `archive` | HDD | `archives` |
+| `compressed_history` | HDD | `compressed-history` |
+| `completed_job` | HDD | `completed-jobs` |
+| `historical_index` | HDD | `historical-indexes` |
+
+A lease may pass `io_class` and `disk_mb`; the default class comes from the job kind (`install` -> `dependency_install`, `build` -> `compile`, else `temporary`). Each volume is monitored independently. Admissible space is `free - min_free - disk already leased on that volume`; unknown free space is 0 admissible and refuses placement, and so does any placement that would breach a floor (`volume_unknown`, `volume_floor`). HDD volumes allow at most `max_parallel_io` concurrent active leases (`hdd_io_limit`). Other media is used only when no volume of the preferred media is configured, and then the target directory must exist in that volume's `dirs`.
+
+Free space comes from fleet status (`Volumes: [{Id, FreeGiB}]`) or, for `local: true` volumes, from `fs.statfsSync` (`bavail * bsize`). **The fleet status shipped today reports only the profile drive's free space**, so until the fleet reports per-volume free space, volume telemetry stays unknown and storage-routed leases are refused (local fallback). That is the intended safe behavior.
+
+Authoritative repositories and databases stay on the coordinator. Workers hold disposable copies only.
+
+### Snapshots, quotas, retention, cleanup
+
+`compute_snapshot` records a planned transfer `{id, project, classification, bytes, worker, volume, created, expires}`. It is refused above the worker or volume ceiling, for L3/L4, for unauthorized projects, if local staging disk is unknown or short, if the target volume would breach its floor, or past the per-project or global quota. Records expire by age (`snapshot_ttl_s`) or when their lease is released, expired or lost. A snapshot can be bound to one lease at a time.
+
+`compute_cleanup` returns a **plan**: only snapshot and lease records that Mr. Manager itself created, with a recorded volume, past retention, whose target is inside a configured dedicated directory (for example `<root>/snapshots/snap-<id>`, `<root>/builds/lease-<id>`), and never anything with an active lease. Unrecorded or out-of-tree paths cannot appear. Without `ack` it changes nothing; with `ack: true` it marks the records locally so they are not planned again. **The fleet deletes the files, never Mr. Manager.**
+
+### Owner checklist (applied by MrLAN/fleet, not by Mr. Manager)
+
+- [ ] Dedicated directories exist on each volume and nothing else is stored there.
+- [ ] The worker account (MrWorker) has Modify only within those dedicated directories and no access to unrelated folders.
+- [ ] SCP staging and remote execution use the same configured volume paths (update the fleet staging and job roots together).
+- [ ] The fleet reports per-volume free space; `compute_storage` shows known free space for every volume.
+- [ ] Floors hold under load (25 GiB NVMe / 10 GiB HDD in the example) and HDD I/O stays serialized.
+- [ ] The fleet's cleanup removes only the planned paths.
+- [ ] No repository database or authoritative checkout lives on a worker.
+
+## Lease lifecycle
+
+`compute_lease` -> `active` (`ttl` 30-3600 s, default 300) -> `compute_heartbeat` renews and may update the `checkpoint` label -> `compute_release` (idempotent) or expiry. `expireLeases(now)` frees expired leases (`expired`) and marks leases on unreachable, stale or unknown workers `lost`. Releasing, expiring or losing a lease makes its snapshot cleanup-eligible.
+
+## Local fallback
+
+Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_*_ceiling`, `job_kind_not_allowed`, `capacity_unknown`, `insufficient_capacity`, `volume_*`, `hdd_io_limit`, quotas) returns `{granted: false, reason, fallback: {mode: 'local', from_checkpoint}}`. A heartbeat on a `lost` or `expired` lease returns the same hint with the last checkpoint label. The caller then runs the work locally.
+
+## Accounting
+
+`compute_usage` reports per-project and per-worker jobs and cpu-minutes (`cpus * lease duration`), and active CPUs. It contains no token fields.
+
+## Dispatch stays manual
+
+`dispatchPlan(lease, cfg)` returns a description only (`executes: false`) with manual `fleet.mjs send` / `run` steps. Dispatch stays `disabled` or `manual` until verified.
+
+### Verifying before enabling `auto`
+
+1. Probe both workers: `compute_status` shows `state: ok` with known CPU, memory and volume telemetry.
+2. Run manual leases end to end; check that a killed worker produces `lost` with a local fallback.
+3. Confirm duplicate and oversubscription refusals, floors, HDD serialization, classification refusals and cleanup plans against the real fleet.
+4. Confirm the storage checklist above and the sustained-load cap for any worker with a cooling restriction.
+5. Only then set `mrlan.verified: true` and `dispatch: "auto"`. Even then, `L2`+ is never dispatched automatically and `L3`/`L4` never run remotely.
+
+## CLI, API and MCP (once wired)
+
+Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` (project). None accepts a command; MCP exposes only these, never SSH or a shell.
