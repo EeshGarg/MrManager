@@ -96,6 +96,25 @@ Never treat one state as proof of another. Report each separately:
 - No automatic paid spending. No automatic reset redemption. Both need operator approval each time.
 - Promotional multipliers already in provider measurements are not applied again. Never double count them.
 
+### Continuous productive utilization
+
+- Do not wait idle on asynchronous work. When a suite, build or deployment check starts, record its state, hand it
+  to an eligible worker where practical (`mr fleet-run`), and move on to independent work. Come back for the result
+  and resolve any failure before promoting the change.
+- Default target is 92.5% of available AI allowance (band 90–95%) unless a configured promotional target applies.
+  Underutilization is answered with more useful engineering work, never with synthetic consumption.
+- Keep a prioritized ready-work backlog of independent, immediately executable tasks (the work queue, `mr work_*`).
+  Feature freezes still hold. Extra work improves correctness, reliability, security, accessibility, performance,
+  documentation or maintainability.
+- Expand verification where justified: property, fuzz, security and authorization, concurrency, crash recovery,
+  boundary, install and uninstall, performance and long-run reliability tests. Never inflate counts with redundant
+  assertions.
+- Use isolated worktrees for parallel agents and integrate through the release branch.
+- Report allowance use and projection, idle time, time waiting on tests, work done during asynchronous runs,
+  verified deliverables, defects found and fixed, and remaining ready work.
+- Security policies, release gates, the browser hold, hardware windows, memory reserves, compartments and owner
+  approvals always win over utilization targets. Reset redemption stays a manual owner decision.
+
 ## 8. Provider exhaustion
 
 - When a provider is exhausted, deterministic services keep running without any model call. These are heartbeats,
