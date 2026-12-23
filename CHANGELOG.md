@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.1 - 2026-12-23
+
 - Fix (coordinator memory rule): a worker counted as "full" when it was merely busy (one active lease, no idle CPU, or a disk shortfall), which could lift the coordinator to the 90% ceiling while workers still had RAM. "Full" now means measured available memory minus the worker's reserve is below the smallest job budget; anything else keeps the strict 70%.
 - Fix: a worker probe without a total memory figure (or with available above total) counted as `ok` and was admitted against the 2 GiB floor only. It is now `unknown_capacity` with zero admissible capacity.
 - Fix: a worker `last_seen` in the future (clock stepped back) counted as fresh; it is now stale.
