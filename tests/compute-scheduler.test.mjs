@@ -369,11 +369,18 @@ test('classification tiers: strict is never dispatched; elevated only with eleva
   assert.equal((await w.go()).dispatched.length, 1)
 })
 
-test('diagnosis work item honors the classification tier floor (strict L4, elevated L3), never lowered', async () => {
-  const w = world({workers: {bessie: 40000}, tiers: {alpha: 'strict', beta: 'elevated'}}); w.on()
+import * as WQ from '../lib/workqueue.mjs'
+test('workqueue enqueue applies the tier floor itself: raised, never lowered, invalid floor refused', () => {
+  const w = world()
+  const e = (classification, floor) => WQ.enqueue(w.db, {project: 'alpha', now: w.T, repo_ref: 'r', objective: 'o', required_capability: 'deterministic', priority: 2, classification, floor}).item.classification
+  assert.equal(e('L1', 'L4'), 'L4'); assert.equal(e('L1', 'L3'), 'L3'); assert.equal(e('L4', 'L3'), 'L4'); assert.equal(e('L1', null), 'L1'); assert.equal(e('L1'), 'L1')
+  assert.throws(() => e('L1', 'bogus'), x => x.code === 'E_INVALID')
+})
+
+test('diagnosis work item for an elevated project is floored to L3', async () => {
+  const c = cfgOf(); c.mrlan.projects.beta.elevated_auto = true
+  const w = world({c, workers: {bessie: 40000}, tiers: {beta: 'elevated'}, trusted: ['bessie']}); w.on()
   w.runBehavior = () => ({code: 1, stdout: FAIL_OUT, stderr: ''})
-  w.enq('alpha'); w.enq('beta'); w.enq('optout')
-  await w.go(); await w.go(); await w.go()
-  const cls = Object.fromEntries(w.diag().map(r => [r.project, r.classification]))
-  assert.equal(cls.alpha, 'L4'); assert.equal(cls.beta, 'L3'); assert.equal(cls.optout, 'L1')
+  w.enq('beta'); await w.go()
+  assert.equal(w.diag().find(r => r.project === 'beta')?.classification, 'L3')
 })
