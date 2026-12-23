@@ -140,4 +140,5 @@ Three tracks, each with its own branch namespace:
 - Classification survives derivation: summaries, embeddings, indexes, logs, reports and history carry the classification of their source.
 - Compartment existence must not leak through search results, metadata, ordering or error messages: a foreign resource answers exactly like a nonexistent one (`E_NOT_FOUND`).
 - Administrative authority is not knowledge clearance. The owner token never doubles as a knowledge credential and is never exported to another service.
-- Regression tests: `tests/compartments.test.mjs`. Any new operation must be covered by its leak scan.
+- Council deliberation stays compartment-safe: a project justifies a plan only through the schema-bounded `basis` (closed enums and bounded numbers, no free text), and other projects see only the fields its author authorized with `council_metadata_policy` (default none). Authorizing metadata never lifts the pseudonym, and participating in governance never requires `public`.
+- Regression tests: `tests/compartments.test.mjs`, `tests/council-compartments.test.mjs`. Any new operation must be covered by its leak scan.

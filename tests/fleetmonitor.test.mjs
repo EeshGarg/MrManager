@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {rendered, redact, parseFleetStatus, scheduleState, clampInterval, collect, workerRow} from '../lib/fleetmonitor.mjs'
+import {rendered, redact, parseFleetStatus, scheduleState, clampInterval, collect, workerRow, runProbe} from '../lib/fleetmonitor.mjs'
 
 const STATUS = `precision {
   Hostname: 'DESKTOP-AAAA111',
@@ -103,4 +103,29 @@ test('collect tolerates daemon failures and keeps last-seen across a failed prob
   const f2 = await collect({callOp, fleet: 'x', prev: f1, probe: async () => ({ok: false, ms: 1, error: 'timed out'}), now: () => 9000})
   assert.equal(f2.workers.bessie.snap, null); assert.equal(f2.workers.bessie.lastSeen, 1000)
   assert.match(rendered(f2, {color: false}), /last seen \d+s ago/)
+})
+
+const fakeExec = (outs, calls) => (cmd, args, opts, cb) => { calls.push(args[2]); const o = outs[args[2]]; setImmediate(() => o instanceof Error ? cb(o) : cb(null, o)) }
+const BESSIE = STATUS.slice(STATUS.indexOf('bessie {'))
+
+test('runProbe: one status call per named worker, merged; a partial failure keeps the others and is reported', async () => {
+  const calls = []
+  const r = await runProbe('fleet.mjs', {names: ['bessie', 'precision'], exec: fakeExec({bessie: BESSIE, precision: new Error('ssh failed (255)')}, calls)})
+  assert.deepEqual(calls.sort(), ['bessie', 'precision'])
+  assert.equal(r.ok, true)
+  assert.equal(r.workers.bessie.cpu_load, 37)
+  assert.equal(r.workers.precision, undefined)
+  assert.match(r.error, /^precision: /)
+  assert.match(rendered({...frame(DAY, {}), probe: r}, {color: false}), /ERROR fleet probe: precision: /)
+  const all = await runProbe('fleet.mjs', {names: ['bessie'], exec: fakeExec({bessie: new Error('x')}, [])})
+  assert.equal(all.ok, false)
+})
+
+test('collect: a worker in scheduled downtime is never probed (never woken)', async () => {
+  const seen = []
+  const probe = (f, {names}) => { seen.push(names); return Promise.resolve({ok: true, ms: 1, workers: {}}) }
+  const callOp = async () => ({})
+  await collect({callOp, fleet: 'fleet.mjs', probe, now: () => NIGHT})
+  await collect({callOp, fleet: 'fleet.mjs', probe, now: () => DAY})
+  assert.deepEqual(seen, [['bessie'], ['bessie', 'precision']])
 })

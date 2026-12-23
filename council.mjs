@@ -3,6 +3,7 @@
 // Lifecycle per UTC hour: debate (00-19), revision (20-39), vote (40-59).
 // A plan that wins both chambers governs the NEXT full hour; without a winner the governing plan carries over.
 import {check, words} from './lib/schema.mjs'
+import {BASIS_FIELDS, pickBasis} from './lib/basis.mjs'
 export {check}
 
 const sum = list => list.reduce((a, b) => a + b, 0)
@@ -127,8 +128,9 @@ export function apply(s, actor, op, a, now) {
   if (op === 'statement') {
     check(stage !== 'vote' && !Object.keys(s.votes).length, 'statements close at minute 40', 'E_PHASE')
     const st = Object.fromEntries(STATEMENT_FIELDS.filter(k => a[k] !== undefined).map(k => [k, String(a[k])]))
-    check(Object.keys(st).length && statementWords(st) <= MAX_WORDS, 'statement must be 1-150 words in total')
-    s.statements[actor] = {...st, stage, at: now}
+    const basis = pickBasis(a.basis, BASIS_FIELDS)
+    check((Object.keys(st).length || basis) && statementWords(st) <= MAX_WORDS, 'statement must be 1-150 words in total (or carry a basis)')
+    s.statements[actor] = {...st, ...(basis ? {basis} : {}), stage, at: now}
   } else if (op === 'propose') {
     // Once any ballot exists the ballot stays frozen, even if the clock steps back inside the hour.
     check(stage !== 'vote' && !Object.keys(s.votes).length, 'ballot frozen', 'E_PHASE')
@@ -136,7 +138,8 @@ export function apply(s, actor, op, a, now) {
     check(typeof a.reason === 'string' && words(a.reason) >= 1 && words(a.reason) <= MAX_WORDS && a.reason.length <= 1600, 'reason must be 1-150 words')
     const rows = s.proposals[actor] ??= []
     check(!rows.some(p => p.stage === stage), 'already submitted this round', 'E_CONFLICT')
-    rows.push({stage, shares: {...a.shares}, reason: a.reason, at: now})
+    const basis = pickBasis(a.basis, BASIS_FIELDS)
+    rows.push({stage, shares: {...a.shares}, reason: a.reason, ...(basis ? {basis} : {}), at: now})
   } else if (op === 'vote') {
     check(stage === 'vote', 'voting opens at minute 40', 'E_PHASE')
     check(!s.passed, 'a plan already passed this hour', 'E_CONFLICT')
@@ -206,9 +209,9 @@ export function transcript(s, pool) {
   const L = [`# Shimmy council ${pool} - ${hh} (epoch ${s.epoch})`, '',
     `Mode: advisory. Points are internal authorization budget, not provider credits. Opening shares (${s.source}): ` +
     Object.entries(s.base).map(([k, v]) => `${k}=${v}`).join(', '), '', '## Statements', '']
-  for (const [id, st] of Object.entries(s.statements)) L.push(`- **${id}** (${st.stage}): ` + Object.entries(st).filter(([k]) => !['stage', 'at'].includes(k)).map(([k, v]) => `${k}: ${v}`).join('; '))
+  for (const [id, st] of Object.entries(s.statements)) L.push(`- **${id}** (${st.stage}): ` + Object.entries(st).filter(([k]) => !['stage', 'at'].includes(k)).map(([k, v]) => `${k}: ${k === 'basis' ? JSON.stringify(v) : v}`).join('; '))
   L.push('', '## Proposals', '')
-  for (const [id, rows] of Object.entries(s.proposals)) for (const p of rows) L.push(`- **${id}** (${p.stage}): ${Object.entries(p.shares).map(([k, v]) => `${k}=${v}`).join(', ')} - ${p.reason}`)
+  for (const [id, rows] of Object.entries(s.proposals)) for (const p of rows) L.push(`- **${id}** (${p.stage}): ${Object.entries(p.shares).map(([k, v]) => `${k}=${v}`).join(', ')} - ${p.reason}${p.basis ? ' basis ' + JSON.stringify(p.basis) : ''}`)
   L.push('', '## Votes', '', ...Object.entries(s.votes).map(([id, c]) => `- ${id}: ${c}`))
   L.push('', `Result: ${s.passed ? `**${s.passed}** passed both chambers; governs the next hour` : 'no plan passed; governing plan carries over'}`)
   L.push('', '## Transfers', '', ...Object.entries(s.requests).map(([id, r]) => `- #${id} ${r.to} asks ${r.from} for ${r.points}: ${r.status}${r.granted ? ' (' + r.granted + ')' : ''}${r.counter ? ' counter ' + r.counter : ''}`))
