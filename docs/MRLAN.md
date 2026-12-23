@@ -36,7 +36,7 @@
 - **Unknown is not available.** Missing, stale (> 120 s), unreachable or null CPU load, CPU, memory or volume telemetry gives `admissible_slots: 0` and 0 admissible space.
 - **Memory reserve.** Admissible memory is `mem_available - 2 GiB` (floored at 0), matching the fleet's own admission check (free >= 2 GiB + job budget; 512 MiB for `smoke`/`demo`, 3 GiB otherwise). The reserve can be raised per worker, never lowered. The requested memory is raised to the job budget.
 - **Sustained cap.** CPUs are placed against the **visible** count only, capped at `max_sustained_cpus`, default **50% of visible CPUs**, and by idle CPUs (`1 - cpu_load`). Keep the cap low on a worker with a cooling restriction until it is repaired. Active leases are subtracted, so workers are never oversubscribed. `max_jobs` (default 1) mirrors the fleet's one managed job per worker account.
-- **Duplicate prevention.** `acquireLease` runs in one `BEGIN IMMEDIATE` transaction (or a `SAVEPOINT` inside an open one) and a partial unique index allows one active lease per `job_key`. The same project asking again gets the existing lease back; another project is refused (`duplicate_job`).
+- **Duplicate prevention.** `acquireLease` runs in one `BEGIN IMMEDIATE` transaction (or a `SAVEPOINT` inside an open one) and a partial unique index allows one active lease per `(project, job_key)` (schema 7). The same project asking again gets the existing lease back. Another project using the same `job_key` is unaffected and learns nothing about it (job keys are scoped per project).
 - **Deterministic placement.** The worker/volume with the most admissible headroom (CPUs, then memory, then volume space) wins; ties go to the lowest name.
 
 ## Processor groups
@@ -93,7 +93,7 @@ Authoritative repositories and databases stay on the coordinator. Workers hold d
 
 ## Local fallback
 
-Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_*_ceiling`, `job_kind_not_allowed`, `capacity_unknown`, `insufficient_capacity`, `volume_*`, `hdd_io_limit`, quotas) returns `{granted: false, reason, fallback: {mode: 'local', from_checkpoint}}`. A heartbeat on a `lost` or `expired` lease returns the same hint with the last checkpoint label. The caller then runs the work locally.
+Every refusal (`never_remote`, `remote_not_authorized`, `above_*_ceiling`, `job_kind_not_allowed`, `capacity_unknown`, `insufficient_capacity`, `volume_*`, `hdd_io_limit`, quotas) returns `{granted: false, reason, fallback: {mode: 'local', from_checkpoint}}`. A heartbeat on a `lost` or `expired` lease returns the same hint with the last checkpoint label. The caller then runs the work locally.
 
 ## Accounting
 

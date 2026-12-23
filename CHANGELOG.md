@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.14.0 (unreleased)
+
+Schema 7 (migration `mrlan_project_scoped_job_key`; self-contained, renumber on integration; backs up first). Compartment-isolation fixes from an independent review.
+
+- Fix (high): `keepers` leaked a restricted project's repository path to other projects (the username redaction ran before the viewer scrub, so the scrub no longer matched). Non-owner callers now get only pseudonym, alive, registered and kind for hidden projects (no root, pid, last_result), and the viewer scrub runs on raw values before any redaction.
+- Fix (medium): linked-worktree paths (session worktrees) of hidden projects are now scrubbed in every non-owner output.
+- Fix (medium): `compute_lease` no longer answers `duplicate_job` across projects: active-lease uniqueness is per (project, job_key), so a project cannot probe or collide with another project's job keys. `duplicate_job` is no longer returned.
+- Pseudonyms are now 12 hex chars (`member-xxxxxxxxxxxx`), so existing pseudonyms change once on upgrade (stable afterwards). A pseudonym collision fails closed (E_INTERNAL).
+- Non-owner council/reconcile output is ordered by the shown value (pseudonym or public id), not by real id or recency.
+- Known follow-ups are listed in docs/KNOWN-ISSUES.md.
+
 ## 0.13.0 - 2026-12-23
 
 Schema 6 (migration adds `council_metadata_policy`; backs up first).
