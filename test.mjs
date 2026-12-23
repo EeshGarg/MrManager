@@ -3,6 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync} from 'node:fs'
+import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {apply, start, close, baseline, reroster, phase} from './council.mjs'
@@ -91,7 +92,8 @@ test('schema validation and redaction', () => {
 
 test('sandboxed install, registration, MCP, live council, transfers, restart, uninstall', {timeout: 240000}, async () => {
   const root = mkdtempSync(join(tmpdir(), 'mr-it-'))
-  const port = 50000 + Math.floor(Math.random() * 12000)
+  // Ask the OS for a bindable port. A fixed random range hits Windows excluded port ranges (EACCES) a few percent of the time.
+  const port = await new Promise((res, rej) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }).on('error', rej) })
   const clock = join(root, 'clock')
   const home = join(root, 'home')
   const T0 = 1800000000 - 1800000000 % 3600 + 3600 * 10   // aligned synthetic hour
@@ -110,15 +112,27 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     try { return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
     catch (e) { if (e.stdout) return JSON.parse(e.stdout); throw e }
   }
+  const callLog = []   // diagnostics only: printed when the test fails (see the catch below)
   const installed = (cwd, ...args) => {
-    try { return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'app', 'current', 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
-    catch (e) { if (e.stdout) return JSON.parse(e.stdout); throw e }
+    let out
+    try { out = JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'app', 'current', 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
+    catch (e) { if (e.stdout) out = JSON.parse(e.stdout); else throw e }
+    callLog.push(`${new Date().toISOString()} ${cwd.split(/[\\/]/).pop()} ${args.join(' ').slice(0, 80)} -> ${JSON.stringify(out).slice(0, 300)}`)
+    return out
   }
+  let mcpProc = null
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.12.2', JSON.stringify(ins))
-    const disc = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8'))
-    assert.equal(disc.daemon.running, true)
+    assert.equal(ins.installed, '0.13.0', JSON.stringify(ins))
+    // Readiness, not a point-in-time read: install reports whether the daemon answered within its start window and
+    // discovery.json is published by the daemon itself after it listens (see docs/KNOWN-ISSUES.md). Bounded wait.
+    let disc
+    for (let i = 0; i < 600; i++) {
+      disc = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8'))
+      if (disc.daemon.running === true) break
+      await new Promise(r => setTimeout(r, 100))
+    }
+    assert.equal(disc.daemon.running, true, 'daemon never published itself within 60 s; install steps: ' + JSON.stringify(ins.steps))
     assert.ok(!/[a-f0-9]{64}/.test(JSON.stringify(disc)), 'discovery has no secrets')
     assert.equal(mr(root, 'verify').ok, true)
 
@@ -128,7 +142,8 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
       assert.ok(['REGISTERED', 'QUEUED'].includes(r.status), JSON.stringify(r))
       ids[n] = r.project
     }
-    assert.equal(installed(A, 'status').caller.pools.claude, 'REGISTERED')
+    const stA = installed(A, 'status')
+    assert.equal(stA.caller?.pools?.claude, 'REGISTERED', 'status: ' + JSON.stringify(stA))
     // Same logical project across worktrees; second session does not add a voter.
     git(A, 'worktree', 'add', '-q', join(root, 'wt-alpha'))
     assert.equal(installed(join(root, 'wt-alpha'), 'register', '--provider', 'claude').project, ids.a)
@@ -150,11 +165,12 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     mcp.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { replies.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1) } })
     const rpc = (id, method, params) => mcp.stdin.write(JSON.stringify({jsonrpc: '2.0', id, method, params}) + '\n')
     rpc(1, 'initialize', {protocolVersion: '2025-06-18'}); rpc(2, 'tools/list'); rpc(3, 'tools/call', {name: 'allocation', arguments: {}})
-    for (let i = 0; i < 100 && replies.length < 3; i++) await new Promise(r => setTimeout(r, 100))
+    mcpProc = mcp
+    for (let i = 0; i < 600 && replies.length < 3; i++) await new Promise(r => setTimeout(r, 100))   // bounded 60 s: a loaded host starts node slowly
     const byId = Object.fromEntries(replies.map(r => [r.id, r.result]))
     assert.equal(byId[1].protocolVersion, '2025-06-18')
     assert.ok(!byId[2].tools.some(t => ['approve', 'deny', 'projects', 'shutdown'].includes(t.name)))
-    assert.equal(byId[3].structuredContent.project, ids.b, JSON.stringify(byId[3]))
+    assert.equal(byId[3]?.structuredContent?.project, ids.b, JSON.stringify(byId[3]))
     const mcpExit = new Promise(r => mcp.on('exit', r))
     mcp.stdin.end()
     await mcpExit
@@ -166,10 +182,13 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     const shares = `${ids.a}=50,${ids.b}=30,${ids.c}=20`
     installed(A, 'propose', '--shares', shares, '--reason', 'Release tests need capacity')
     setClock(T0 + 2450)
-    assert.equal(installed(A, 'vote', ids.a).council.passed, null)
+    const v1 = installed(A, 'vote', ids.a)
+    assert.equal(v1.council?.passed, null, 'vote: ' + JSON.stringify(v1))
     // Restart the daemon mid-vote: state must survive.
-    installed(root, 'daemon', 'restart')
-    assert.equal(installed(B, 'vote', ids.a).council.passed, ids.a)
+    const restarted = installed(root, 'daemon', 'restart')
+    assert.equal(restarted.running, true, 'restart: ' + JSON.stringify(restarted))
+    const v2 = installed(B, 'vote', ids.a)
+    assert.equal(v2.council?.passed, ids.a, 'vote after restart: ' + JSON.stringify(v2))
     assert.equal(installed(Cr, 'vote', ids.a).error.code, 'E_CONFLICT')
     // Transfers within the current hour.
     const req = installed(Cr, 'request', ids.b, '5')
@@ -186,16 +205,18 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     const key = readFileSync(join(root, 'config', 'credentials', `project-${ids.a}.secret`), 'utf8')
     const tok = JSON.parse(key).value
     const post = () => fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
-    assert.equal((await post()).data.recorded, true)
+    const p1 = await post()
+    assert.equal(p1.data?.recorded, true, 'report: ' + JSON.stringify(p1))
     assert.equal((await post()).data.replayed, true)
     // Review regressions: same key + different arguments conflicts; enrollment cannot rotate an existing key.
     const post2 = await fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e2', tokens: 7})}).then(r => r.json())
-    assert.equal(post2.error.code, 'E_CONFLICT')
+    assert.equal(post2.error?.code, 'E_CONFLICT', 'report2: ' + JSON.stringify(post2))
     const enroll = JSON.parse(readFileSync(join(root, 'config', 'credentials', 'enroll.secret'), 'utf8')).value
     const hijack = await fetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: A, provider: 'claude', session: 'x1'})}).then(r => r.json())
-    assert.equal(hijack.data.status, 'KEY_EXISTS')
+    assert.equal(hijack.data?.status, 'KEY_EXISTS', 'hijack: ' + JSON.stringify(hijack))
     assert.equal(hijack.data.key, null)
-    assert.equal(installed(A, 'health').project, ids.a, 'original key still valid')
+    const hA = installed(A, 'health')
+    assert.equal(hA.project, ids.a, 'original key still valid: ' + JSON.stringify(hA))
     const unc = await fetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: '\\\\server\\share', provider: 'claude', session: 'x2'})}).then(r => r.json())
     assert.equal(unc.error.code, 'E_INVALID')
     assert.equal((await fetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
@@ -219,7 +240,13 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     const un = installed(root, 'uninstall')
     assert.equal(un.uninstalled, true)
     assert.ok(!existsSync(join(root, 'app')) && existsSync(join(root, 'data', 'manager.sqlite')) && existsSync(join(root, 'config', 'config.json')))
+  } catch (e) {
+    console.error('DIAG last calls:\n' + callLog.slice(-8).join('\n'))
+    try { console.error('DIAG daemon.log tail:\n' + readFileSync(join(root, 'state', 'logs', 'daemon.log'), 'utf8').split('\n').slice(-15).join('\n')) } catch {}
+    throw e
   } finally {
+    // A failed assertion must not leak the MCP child: it holds the sandbox open and hangs the whole test run.
+    try { if (mcpProc && mcpProc.exitCode === null) mcpProc.kill() } catch {}
     try { execFileSync(process.execPath, [join(import.meta.dirname, 'mr.mjs'), 'daemon', 'stop'], {env, stdio: 'ignore', timeout: 20000}) } catch {}
     try { rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 200}) } catch (e) { console.error('cleanup left', root, e.code) }
   }
