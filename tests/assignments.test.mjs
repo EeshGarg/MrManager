@@ -9,7 +9,7 @@ import {MIGRATIONS, open} from '../lib/store.mjs'
 import {SCHEMA_VERSION} from '../lib/paths.mjs'
 import {OPS, mcpTools} from '../lib/ops.mjs'
 import {validate} from '../lib/schema.mjs'
-import {createHandlers, assignmentId, MIGRATION_SQL_ASSIGNMENTS, TRANSITIONS, STATUSES} from '../lib/assignments.mjs'
+import {createHandlers, assignmentId, MIGRATION_SQL_ASSIGNMENTS, MIGRATION_SQL_PAID_FLAGS, TRANSITIONS, STATUSES} from '../lib/assignments.mjs'
 import {parseManifest, parseStatusReport, buildManifest, renderBody, MANIFEST_MARKER, STATUS_MARKER, MAX_REPORT_BYTES} from '../lib/assignment-manifest.mjs'
 import {createGithubAdapter} from '../lib/assignment-github.mjs'
 import {sandbox} from './helpers/sandbox.mjs'
@@ -38,7 +38,8 @@ test('migration constant is self-contained and creates the tables once', () => {
   db.exec(MIGRATION_SQL_ASSIGNMENTS)
   for (const t of ['providers', 'assignments', 'assignment_coordinator']) assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(t), t)
   assert.equal(MIGRATIONS.length, SCHEMA_VERSION + 1)
-  assert.equal(MIGRATIONS[SCHEMA_VERSION], MIGRATION_SQL_ASSIGNMENTS)
+  assert.equal(MIGRATIONS[11], MIGRATION_SQL_ASSIGNMENTS)
+  assert.equal(MIGRATIONS[SCHEMA_VERSION], MIGRATION_SQL_PAID_FLAGS)
 })
 
 test('provider defaults: every allowance source is unknown and nothing is hard-coded', () => {
@@ -107,7 +108,11 @@ test('state machine: valid path, invalid moves raise, terminals are final', () =
   const to = status => w.h.assignment_update(P1, {id, status}).assignment.status
   assert.equal(code(() => to('in_progress')), 'E_CONFLICT'); assert.equal(code(() => to('accepted')), 'E_CONFLICT')
   assert.equal(dispatch(w, id).assignment.status, 'dispatched')
-  for (const s of ['acknowledged', 'in_progress', 'pr_open', 'verifying', 'accepted']) assert.equal(to(s), s)
+  for (const s of ['acknowledged', 'in_progress', 'pr_open']) assert.equal(to(s), s)
+  for (const [s, c] of [['verifying', 'E_FORBIDDEN'], ['accepted', 'E_CONFLICT'], ['rejected', 'E_FORBIDDEN']]) assert.equal(code(() => to(s)), c, 'projects cannot self-verify or self-accept (accepted is not even a legal move from pr_open)')
+  assert.equal(w.h.assignment_get(P1, {id}).assignment.status, 'pr_open')
+  assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, null, 'a refused self-accept records no verified activity')
+  for (const s of ['verifying', 'accepted']) assert.equal(w.h.assignment_review(OWNER, {id, status: s}).assignment.status, s)
   assert.equal(code(() => to('in_progress')), 'E_CONFLICT'); assert.equal(code(() => w.h.assignment_cancel(P1, {id})), 'E_CONFLICT')
   assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, T0, 'acceptance by MrManager records verified activity')
   assert.deepEqual(Object.keys(TRANSITIONS).sort(), [...STATUSES].sort())
@@ -179,7 +184,7 @@ test('status report parser rejects malformed, oversize and unauthorized input', 
   assert.equal(code(() => parseStatusReport(null)), 'E_INVALID')
 })
 
-test('ingesting reports: progress, replay ignored, wrong branch refused, paid-usage signal suspends', () => {
+test('ingesting reports: progress, replay ignored, wrong branch refused, paid-usage signal is flagged per assignment', () => {
   const w = fresh(); ready(w)
   const a = w.h.assignment_create(P1, base()).assignment
   assert.equal(code(() => w.h.assignment_ingest_status(P1, {text: report(a)})), 'E_CONFLICT', 'not dispatched yet')
@@ -193,10 +198,31 @@ test('ingesting reports: progress, replay ignored, wrong branch refused, paid-us
   assert.equal(w.h.assignment_ingest_status(P1, {text: report(a, {seq: 1, status: 'pr_open'})}).duplicate, true)
   assert.equal(w.h.assignment_get(P1, {id: a.id}).assignment.status, 'in_progress')
   const r3 = w.h.assignment_ingest_status(P1, {text: report(a, {seq: 3, status: 'pr_open', pr: 'example/repo#9', paid_usage: 'suspected'})})
-  assert.deepEqual(r3.assignment.pr_refs, ['example/repo#9']); assert.equal(r3.provider_suspended, true)
-  assert.equal(w.h.provider_status(OWNER, {}).providers[0].suspended, true)
+  assert.deepEqual(r3.assignment.pr_refs, ['example/repo#9']); assert.equal(r3.paid_usage_flagged, true); assert.equal(r3.provider_suspended, undefined)
+  const own = () => w.h.provider_status(P1, {id: 'duet'}).providers[0], ownerView = () => w.h.provider_status(OWNER, {id: 'duet'}).providers[0]
+  assert.equal(ownerView().suspended, false, 'an unauthenticated report never flips the provider-wide state')
+  assert.equal(w.db.prepare('SELECT paid_usage FROM providers').get().paid_usage, 'unknown')
+  assert.equal(ownerView().owner_review_needed, true); assert.equal(ownerView().paid_usage_flags_open[0].project, 'alpha'); assert.equal(own().paid_usage_review_pending, true)
+  assert.equal(code(() => w.h.assignment_create(P1, base({scope: ['docs']}))), 'E_FORBIDDEN', 'the reporter gets no new assignments')
+  // owner mandate: suspected paid usage suspends NEW assignments for the provider (one account) for every project until owner review,
+  // without naming the reporter and without setting the provider-wide paid_usage level
+  const e2 = (() => { try { w.h.assignment_create(P2, base({scope: ['other']})); return null } catch (e) { return e } })()
+  assert.equal(e2?.code, 'E_FORBIDDEN', 'other projects get no new assignments either while the flag is open')
+  assert.ok(!/alpha|this project/.test(e2.message), 'the refusal never names the reporting project')
+  assert.equal(w.h.provider_status(P2, {id: 'duet'}).providers[0].paid_usage_review_pending, true)
   w.h.assignment_ingest_status(P1, {text: report(a, {seq: 4, status: 'pr_open', paid_usage: 'detected'})})
-  assert.equal(w.db.prepare('SELECT paid_usage FROM providers').get().paid_usage, 'detected', 'signals only escalate')
+  assert.equal(w.db.prepare("SELECT level FROM paid_usage_flags WHERE state='open'").get().level, 'detected', 'signals only escalate')
+  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM audit WHERE op='paid_usage_flag'").get().n, 2, 'flagging is audited')
+  assert.equal(OPS.paid_usage_review.auth, 'owner')
+  assert.equal(code(() => w.h.paid_usage_review(OWNER, {id: 1, outcome: 'dismiss', evidence: ' '})), 'E_INVALID')
+  w.h.paid_usage_review(OWNER, {id: 1, outcome: 'dismiss', evidence: 'billing page shows nothing'})
+  assert.equal(ownerView().owner_review_needed, false); assert.equal(w.h.assignment_create(P1, base({scope: ['docs']})).existing, false, 'cleared by the owner only')
+  const b = w.h.assignment_create(P1, base({scope: ['lib']})).assignment, x = w.h.assignment_create(P1, base({scope: ['x']})).assignment; dispatch(w, b.id)
+  w.h.assignment_ingest_status(P1, {text: report(b, {seq: 1, paid_usage: 'suspected'})})
+  const flag = ownerView().paid_usage_flags_open[0]
+  assert.equal(code(() => dispatch(w, x.id)), 'E_FORBIDDEN', 'a queued assignment of the reporter cannot be dispatched either')
+  w.h.paid_usage_review(OWNER, {id: flag.id, outcome: 'confirm', evidence: 'invoice line seen'})
+  assert.equal(ownerView().suspended, true, 'owner confirmation suspends the provider for everyone'); assert.equal(w.h.provider_status(P2, {id: 'duet'}).providers[0].suspended, true)
 })
 
 test('expiry releases the branch and blocks further movement', () => {
@@ -318,4 +344,90 @@ test('classification tiers: strict refuses remote providers; elevated needs an o
   assert.throws(() => h.assignment_update(P1, {id: id2, status: 'dispatched', coordinator: 'c1', current_head: SHA}), e => e.code === 'E_FORBIDDEN', 'a tier raised after creation blocks dispatch')
   assert.equal(code(() => validate(OPS.provider_update.input, {id: 'duet', trusted_for_elevated: 'yes'})), 'E_INVALID')
   assert.equal(OPS.provider_update.auth, 'owner')
+})
+
+test('re-creating after a terminal assignment yields a new deterministic generation, never the dead row', () => {
+  const w = fresh(); ready(w)
+  const a = w.h.assignment_create(P1, base()).assignment
+  w.h.assignment_cancel(P1, {id: a.id})
+  const b = w.h.assignment_create(P1, base())
+  assert.equal(b.existing, false); assert.notEqual(b.assignment.id, a.id); assert.equal(b.assignment.status, 'queued')
+  assert.equal(b.assignment.id, assignmentId(base({gen: 1})), 'salted deterministically')
+  assert.equal(w.h.assignment_create(P1, base()).assignment.id, b.assignment.id, 'replay of the live generation still dedupes')
+  w.h.assignment_cancel(P1, {id: b.assignment.id})
+  const c = w.h.assignment_create(P1, base()).assignment
+  assert.equal(c.id, assignmentId(base({gen: 2}))); assert.equal(w.h.assignment_get(P1, {id: a.id}).assignment.status, 'cancelled', 'history is kept')
+  // expiry is terminal too
+  w.clock.t += 8 * 86400
+  assert.equal(w.h.assignment_create(P1, base()).existing, false)
+  assert.equal(assignmentId(base()), assignmentId(base({gen: 0})))
+})
+
+test('projects cannot self-verify, self-accept or self-reject; review is owner-only and off MCP', () => {
+  const w = fresh(); ready(w)
+  const id = w.h.assignment_create(P1, base()).assignment.id
+  dispatch(w, id)
+  w.h.assignment_update(P1, {id, status: 'in_progress'}); w.h.assignment_update(P1, {id, status: 'pr_open'})
+  for (const [s, c] of [['verifying', 'E_FORBIDDEN'], ['accepted', 'E_CONFLICT'], ['rejected', 'E_FORBIDDEN'], ['expired', 'E_FORBIDDEN']]) assert.equal(code(() => w.h.assignment_update(P1, {id, status: s})), c, s)
+  assert.equal(w.h.assignment_get(P1, {id}).assignment.status, 'pr_open', 'nothing moved')
+  assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, null)
+  const mcp = new Set(mcpTools().map(t => t.name))
+  for (const n of ['assignment_review', 'paid_usage_review']) { assert.equal(OPS[n].auth, 'owner'); assert.equal(mcp.has(n), false, n) }
+  assert.equal(code(() => validate(OPS.assignment_review.input, {id, status: 'cancelled'})), 'E_INVALID')
+  assert.equal(w.h.assignment_review(OWNER, {id, status: 'verifying'}).assignment.status, 'verifying')
+  assert.equal(code(() => w.h.assignment_review(OWNER, {id, status: 'verifying'})), 'E_CONFLICT', 'invalid transitions still raise')
+  w.h.assignment_review(OWNER, {id, status: 'accepted'})
+  assert.equal(w.db.prepare('SELECT last_activity FROM providers').get().last_activity, T0)
+  assert.equal(code(() => w.h.assignment_review(OWNER, {id, status: 'rejected'})), 'E_CONFLICT')
+})
+
+test('the dispatch lease is keyed to the authenticated project, not a caller-chosen name', () => {
+  const w = fresh(); ready(w, {limit: 5})
+  const a = w.h.assignment_create(P1, base()).assignment.id, b = w.h.assignment_create(P2, base({scope: ['docs']})).assignment.id
+  dispatch(w, a, {coordinator: 'shared-label'})
+  assert.equal(w.h.assignment_update(P2, {id: b, status: 'dispatched', coordinator: 'other-label', current_head: SHA}).assignment.status, 'dispatched', 'another project cannot hold or starve it')
+  const c = w.h.assignment_create(P1, base({scope: ['lib']})).assignment.id
+  assert.equal(code(() => dispatch(w, c, {coordinator: 'intruder'})), 'E_CONFLICT', 'same project, other label waits for the lapse')
+  assert.equal(code(() => dispatch(w, c, {coordinator: 'shared-label'})), null, 'the holder renews')
+  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM assignment_coordinator WHERE name='dispatch'").get().n, 0)
+})
+
+test('foreign conflicts answer identically and provider_status is scoped to the caller', () => {
+  const w = fresh(); ready(w, {limit: 5})
+  const a = w.h.assignment_create(P1, base({branch: 'duet/mine'})).assignment
+  const msgs = new Set()
+  for (const o of [base({branch: 'duet/mine'}), base({scope: ['src/render/x'], base_commit: SHA2}), base({branch: 'duet/mine', scope: ['zzz']})]) {
+    try { w.h.assignment_create(P2, o) } catch (e) { assert.equal(e.code, 'E_CONFLICT'); msgs.add(e.message) }
+  }
+  try { w.h.assignment_create(P2, base({branch: 'duet/mine'})) } catch (e) { msgs.add(e.message) }
+  assert.deepEqual([...msgs], ['assignment unavailable'], 'id, branch and scope clashes with another project are indistinguishable')
+  dispatch(w, a.id)
+  w.h.assignment_ingest_status(P1, {text: report(a, {seq: 1})})
+  const seen = w.h.provider_status(P2, {id: 'duet'}).providers[0]
+  assert.equal(seen.active_assignments, 0, 'only the caller\'s own count'); assert.equal(seen.last_communication, undefined); assert.equal(seen.last_activity, undefined)
+  assert.equal(w.h.provider_status(P1, {id: 'duet'}).providers[0].active_assignments, 1)
+  const own = w.h.provider_status(OWNER, {id: 'duet'}).providers[0]
+  assert.equal(own.active_assignments, 1); assert.equal(own.last_communication, T0)
+})
+
+test('tier is re-checked on update and ingest after dispatch; cancel stays possible', () => {
+  let tier = 'standard'
+  const db = new DatabaseSync(':memory:')
+  for (let i = 1; i <= SCHEMA_VERSION; i++) db.exec(MIGRATIONS[i])
+  const h = createHandlers({db, now: () => T0, tierOf: () => tier})
+  h.provider_register(OWNER, {id: 'duet', environment: 'remote sandbox', concurrency_limit: 3})
+  h.provider_update(OWNER, {id: 'duet', auth_status: 'ok', repo_authorization: {repo: REPO, level: 'write', evidence: 'owner confirmed'}})
+  const a = h.assignment_create(P1, base()).assignment, b = h.assignment_create(P1, base({scope: ['docs']})).assignment
+  for (const x of [a, b]) h.assignment_update(P1, {id: x.id, status: 'dispatched', coordinator: 'c1', current_head: SHA})
+  tier = 'strict'
+  assert.throws(() => h.assignment_ingest_status(P1, {text: report(a)}), e => e.code === 'E_FORBIDDEN' && /tier_strict/.test(e.message))
+  assert.throws(() => h.assignment_update(P1, {id: a.id, status: 'in_progress'}), e => e.code === 'E_FORBIDDEN' && /tier_strict/.test(e.message))
+  assert.throws(() => h.assignment_update(P1, {id: a.id, result_commits: ['abcdef1']}), e => e.code === 'E_FORBIDDEN')
+  assert.equal(h.assignment_get(P1, {id: a.id}).assignment.status, 'dispatched')
+  assert.equal(h.assignment_cancel(P1, {id: a.id}).assignment.status, 'cancelled')
+  assert.equal(h.assignment_update(P1, {id: b.id, status: 'cancelled'}).assignment.status, 'cancelled')
+  tier = 'elevated'
+  const c = (tier = 'standard', h.assignment_create(P1, base({scope: ['lib']})).assignment)
+  tier = 'elevated'
+  assert.throws(() => h.assignment_update(P1, {id: c.id, status: 'dispatched', coordinator: 'c1', current_head: SHA}), e => e.code === 'E_FORBIDDEN' && /tier_elevated_untrusted/.test(e.message))
 })
