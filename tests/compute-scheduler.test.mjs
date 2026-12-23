@@ -59,7 +59,7 @@ function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * 
 }
 
 test('migration 10 creates the queue and the schema version is 10', () => {
-  assert.equal(SCHEMA_VERSION, 10)
+  assert.equal(SCHEMA_VERSION, 11)
   const w = world()
   const cols = w.db.prepare('PRAGMA table_info(compute_queue)').all().map(c => c.name)
   for (const k of ['id', 'project', 'repo_ref', 'job_kind', 'priority', 'state', 'attempts', 'max_attempts', 'not_before', 'worker', 'snapshot_id', 'created', 'updated', 'last_error']) assert.ok(cols.includes(k), k)
