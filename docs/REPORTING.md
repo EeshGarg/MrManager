@@ -1,0 +1,134 @@
+# Reporting productivity to MrManager
+
+A copy-paste guide for any repository's agents (Claude Code, Codex, or any other agent working in a registered repository). It covers when to report, the exact CLI and MCP calls, event id conventions, idempotency, and what must stay out of reports.
+
+Prerequisite: the repository is registered (see `docs/ONBOARDING.md`). Check with `mr health`. Register from the repository root with `mr register --root . --provider claude` (or `--provider codex`).
+
+## 1. The rule
+
+Reports must be truthful. Report only what actually happened, as observed in this repository. Never fabricate, estimate into a result, back-fill events you did not verify, or report work for another project. If you are unsure whether something counts, do not report it.
+
+## 2. What to report
+
+| Kind | Report it when | CLI | Weight in productivity |
+|---|---|---|---|
+| `verified` | A result is verified: tests passed, or the change was merged | `mr report --event ID --tasks 1 --kind verified` | +1 per task |
+| `work` | Substantive progress was made that is not yet verified | `mr report --event ID --tasks 1 --kind work` | +0.5 per task |
+| `rework` | You are redoing work that previously failed or was rejected | `mr report --event ID --tasks 1 --kind rework` | -1 per task |
+| error | An attempt failed; record a short failure code | `mr error --event ID --code CODE` | not scored (counted as a failure only) |
+
+Notes:
+- `--kind` defaults to `work` when omitted, so always pass it explicitly.
+- `--tasks` defaults to `0`. A `verified` report without `--tasks 1` contributes nothing to productivity. Pass the number of tasks actually completed.
+- Weights are the values in `lib/productivity.mjs` (`verified: 1, work: 0.5, rework: -1`). Tasks are self-reported; usage is provider-measured.
+- Errors are recorded as failures and do not enter the productivity score.
+
+## 3. Event ids
+
+Format: `<role>.<model>.<seq>`
+
+- `<role>`: one of `development`, `testing`, `sharpening`, `mrsk_historian`, `git_historian`. Lowercase letters and underscores only.
+- `<model>`: letters, digits, `_` or `-` only (no dots). Example: `claude-sonnet-5-5`.
+- `<seq>`: your own unique suffix. Letters, digits, `_`, `-` or `.`.
+- Whole id: 1 to 64 characters, matching `^[a-zA-Z0-9_.-]{1,64}$`.
+
+If the role is not in the list, or the id does not follow the pattern, the event is attributed to the default role and model. It is still recorded, but it is not attributed correctly.
+
+Examples:
+
+    development.claude-sonnet-5-5.2026-12-22-001
+    testing.claude-sonnet-5-5.2026-12-22-002
+
+Rules:
+- Each event id must be unique within a repository. Reusing an id is silently ignored (see section 4).
+- Reports and errors share the same id namespace. Never use one id for both a report and an error.
+- Use a new `<seq>` for every event. A date plus a counter is sufficient.
+
+## 4. Idempotency
+
+- Event ids are unique per repository. Recording the same id a second time returns `recorded: false`. This is not an error; the first record stands.
+- The CLI and MCP client send an `Idempotency-Key` automatically on mutations. Retrying the same call inside one invocation is safe. You do not need to supply keys.
+- Do not reuse an event id with different values to "correct" it. Choose a new id for a new event.
+- Retrying after a timeout is safe as long as the event id is the same: a second attempt is ignored.
+
+## 5. CLI examples
+
+Verified result (tests passed):
+
+    mr report --event development.claude-sonnet-5-5.2026-12-22-001 --tasks 1 --kind verified
+
+Substantive progress, not yet verified:
+
+    mr report --event development.claude-sonnet-5-5.2026-12-22-002 --tasks 1 --kind work
+
+Rework (redoing failed work):
+
+    mr report --event development.claude-sonnet-5-5.2026-12-22-003 --tasks 1 --kind rework
+
+Failure with a short code (the code is a label: letters, digits, `_` or `-`, up to 64 characters; no dots):
+
+    mr error --event testing.claude-sonnet-5-5.2026-12-22-004 --code TESTS_FAILED
+
+Token counts: the CLI accepts `--tokens N` and always sends it, with `0` when omitted. Pass real measured values only. If you do not know the number, do not invent one; a `0` from the CLI means "not reported", not "zero consumed".
+
+Generic form (any operation with JSON arguments):
+
+    mr report '{"event":"development.claude-sonnet-5-5.2026-12-22-005","tasks":1,"kind":"verified"}'
+
+Other useful commands from `mr` help: `mr status`, `mr economics` (your own hourly self-reported totals), `mr heartbeat --session ID`, `mr deregister --session ID`.
+
+## 6. MCP examples
+
+When the repository's MCP server is configured (`claude mcp add mrmanager -- ...`, see `docs/ONBOARDING.md`), the server registers the session and heartbeats automatically. Call the tools by name. The server is named `mrmanager`, so Claude Code exposes these as `mcp__mrmanager__report` and `mcp__mrmanager__error`.
+
+`report` arguments (all optional except `event`):
+
+    {
+      "event": "development.claude-sonnet-5-5.2026-12-22-001",
+      "tasks": 1,
+      "kind": "verified"
+    }
+
+`kind` is one of `work`, `rework`, `verified`, `compaction`, `council`, `negotiation`. Only `work`, `rework` and `verified` enter the productivity score. `pool` is optional (`claude` or `codex`); when omitted, the repository's first membership pool is used. Token fields (`tokens`, `input_tokens`, `output_tokens`, `cache_read`, `cache_write`) are optional; omit them if you do not have measured values.
+
+`error` arguments:
+
+    {
+      "event": "testing.claude-sonnet-5-5.2026-12-22-004",
+      "code": "TESTS_FAILED"
+    }
+
+The MCP tools reject unknown fields (`additionalProperties: false`). Use only the fields shown above.
+
+## 7. What NOT to put in reports
+
+Reports are sent to a shared coordinator. Never include:
+- Source code, diffs, file contents, or snippets of any kind.
+- Credentials, tokens, keys, `.env` values, or anything from `%APPDATA%\MrManager\credentials`. Never read or copy those files.
+- Personal data: names, usernames, email addresses, hostnames, or local filesystem paths.
+- Sensitive repository identities: private repository names, client names, or unreleased project names. Event ids should use only the role, model and your sequence.
+- Free-text explanations. The report and error schemas have no free-text fields; do not try to smuggle notes into ids or codes.
+
+## 8. Checklist for each agent
+
+1. Confirm the repository is registered (`mr health`).
+2. When a unit of work completes, decide its kind: verified, work, or rework. If it failed, record an error.
+3. Create a new event id: `<role>.<model>.<seq>`, unique in this repository.
+4. Send one report or error per event. Pass `--tasks` with the real count.
+5. Do not report unverified results as `verified`.
+6. Never add source, credentials or personal data.
+
+---
+
+## Rapid Fire announcement (for the coordinator to post)
+
+1. Rapid Fire productivity reporting is now active for registered repositories.
+2. Report only what is true. Never fabricate results, votes or numbers.
+3. verified: tests passed or merged. Use `mr report --event ID --tasks N --kind verified`.
+4. work: substantive progress not yet verified. Use `--kind work`.
+5. rework: redoing failed or rejected work. Use `--kind rework`.
+6. Failures: `mr error --event ID --code SHORT_CODE`.
+7. Event ids: `<role>.<model>.<seq>`, unique per repository, never reused.
+8. Pass `--tasks` with the real count. Omitted means 0.
+9. Never include source code, credentials, personal data or sensitive repo names.
+10. Guide: docs/REPORTING.md. Check registration with `mr health`.

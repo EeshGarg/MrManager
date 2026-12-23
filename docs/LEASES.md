@@ -1,0 +1,57 @@
+# Protected execution leases (advisory)
+
+`lib/leases.mjs` lets repos reserve local machine resources before heavy work (builds, test suites, indexing) so a
+release gate is not starved by concurrent workloads. It is **advisory**: enforcement is off (`ENFORCEMENT = false`).
+Nothing is ever killed, paused or launched. Higher-priority requests only *ask* lower leases to yield.
+Remote workers remain in `lib/mrlan.mjs` (`compute_leases`); this module is local-machine only.
+
+## Priorities
+P0 critical (release gates, production verification) … P3 normal … P5 background/opportunistic. Lower number wins.
+
+## Request
+`lease_request {session?, priority 0-5, purpose (<=128), cpu_pct 0-100, mem_mib, disk_mib, io low|med|high, ttl_s 10-3600 (default 300)}`
+→ `{ok, decision: granted|queued|denied, reasons[], lease?, position?, notifications[], mode:'advisory', enforced:false}`.
+Heavy = `cpu_pct>=25 || mem_mib>=1024 || disk_mib>=1024 || io:'high'`.
+
+Admission uses a **measured** `hardware.mjs` sample (`cpu_load`, `mem_total_bytes`, `mem_free_bytes`) plus `disk_free_mib`
+(not yet in hardware.mjs; supply it from `fs.statfsSync`). Rules:
+- A 2 GiB memory reserve is always preserved: `sum(live mem) + request + 2048 <= measured total` and `request + 2048 <= measured free`.
+- CPU: `sum(live cpu_pct) + request <= 100` and `request <= measured idle %`. Disk: `sum(live disk) + request <= disk_free_mib`.
+- Only the new request is compared with measured free, reservations are compared with measured totals, so nothing is counted twice.
+- Missing telemetry is never capacity: memory unknown → `denied` (`telemetry_unknown`); heavy request with unknown CPU, or disk request >= 1 GiB with unknown disk → `denied` (`telemetry_unknown`). Light requests need only memory telemetry.
+- `exceeds_capacity` (can never fit) → denied. `insufficient_memory|cpu|disk` → **queued**. `queue_ahead`: an equal-or-higher-priority request is already waiting. `queue_full`: 20 queued per project.
+
+Queued requests are promoted strict priority → FIFO (the head blocks, so a small P5 cannot starve a waiting P0) on every
+release, expiry, reclaim, renew, list and admit, and when `tick` runs. A queued request that waits longer than its `ttl_s` is cancelled.
+
+## Lifecycle
+States: `queued → active ⇄ yield_requested → released | expired | reclaimed`.
+- `lease_renew {id, ttl_s?}` extends the ttl (own leases only).
+- `lease_release {id}` is idempotent; a second call is a no-op and reports the final state. Returns `promoted[]`.
+- Expiry: live lease past `expires` → `expired`.
+- Crash reclaim: when a session list is supplied, a lease whose owning session ended, or whose heartbeat is older than `2 × GRACE_S` (360 s), is `reclaimed` (also applies to queued requests). Session missing from the list is treated as stale once the lease itself is older than that.
+
+## Yield (advisory)
+When a request queues, strictly lower-priority live leases (P5 first, newest first) are marked `yield_requested` — the
+minimal set whose release would let the request fit; if even all of them would not suffice, none are marked. Each newly
+marked lease yields one notification `{to_project, kind:'yield', lease_id, reason:'higher_priority_work_pending'}`;
+promotions yield `{kind:'granted', reason:'capacity_available'}`. Notifications contain no paths, purposes or other detail.
+The coordinator publishes them on the shared channel; a `yield_requested` lease still counts as reserved until released.
+
+## Admit (what repos consult before heavy work)
+`lease_admit {priority, heavy?}` → `{ok, reason, blocking_lease:{id,project,priority}|null}`. Not ok when `heavy` and priority >= 3
+while an active/yield_requested P0/P1 lease of **another** project exists (`higher_priority_lease_active`). Queued P0/P1 do not block.
+Light work and P0-P2 callers are never gated. Callers should poll or wait for the `granted`/release signal; the answer is advice.
+
+## Exports
+`MIGRATION_SQL`, `OPS_FRAGMENT`, `createHandlers({db, now, tx, hw})`, `request/renew/release/list/admit/expire/promote/tick(db, opts)`,
+`fit`, `capacityOf`, `isHeavy`, constants `RESERVE_MIB, GRACE_S, PRIORITIES, MODE, ENFORCEMENT`.
+`hw: (nowSeconds) => sample`; handlers read `sessions(project,id,seen,ended)` from the DB for crash reclaim, and treat a throwing/absent `hw` as unknown telemetry (deny).
+
+## Integration steps (not done in this change)
+1. `lib/paths.mjs`: bump `SCHEMA_VERSION` by one; `lib/store.mjs`: push `MIGRATION_SQL` from `lib/leases.mjs` onto `MIGRATIONS` (same pattern as mrlan's).
+2. `lib/ops.mjs`: spread `OPS_FRAGMENT` into `OPS` (all `auth:'project'`, none owner; they appear over MCP automatically).
+3. Daemon: build `hw = now => ({...hardwareSampler().sample(now), disk_free_mib: <fs.statfsSync(dataDir) bavail*bsize/1048576>})`, merge `createHandlers({db, now, tx, hw})` into the handler table, and run `tick(db,{now, sample, sessions})` on the existing maintenance timer so expiry/promotion occurs without a request.
+4. Publish returned `notifications` on the shared channel (coordinator); keep any enforcement flag off.
+5. Repos call `lease_admit` before heavy work and `lease_request`/`lease_release` around it; add CLI/doc generation entries if docs derive from `OPS`.
+6. Add `tests/leases.test.mjs` to the test run; run `node --disable-warning=ExperimentalWarning --test tests/leases.test.mjs`.
