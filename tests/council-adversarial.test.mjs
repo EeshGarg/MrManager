@@ -253,9 +253,17 @@ sbTest('identity edge cases: junction escape, sibling-prefix root, same basename
   mkdirSync(join(sb.root, 'repos'), {recursive: true})
   const link = join(sb.root, 'repos', 'innocent-link')
   symlinkSync(outside, link, 'junction')
-  const viaLink = core.handle(sb.enroll, 'register', {root: link, worktree: link, provider: 'claude', session: 'j'})
-  assert.equal(viaLink.status, 'PENDING_APPROVAL', 'a junction inside the approved root must not launder an outside repo')
-  assert.equal(viaLink.key, null)
+  // Some sessions (an SSH network logon) create junctions Windows will not traverse; there the link is refused outright.
+  const traversable = existsSync(join(link, '.git'))
+  let viaLink = null
+  if (traversable) {
+    viaLink = core.handle(sb.enroll, 'register', {root: link, worktree: link, provider: 'claude', session: 'j'})
+    assert.equal(viaLink.status, 'PENDING_APPROVAL', 'a junction inside the approved root must not launder an outside repo')
+    assert.equal(viaLink.key, null)
+  } else {
+    assert.throws(() => core.handle(sb.enroll, 'register', {root: link, worktree: link, provider: 'claude', session: 'j'}), {code: 'E_NOT_GIT'}, 'an untraversable junction is refused, never enrolled')
+    console.log('NOTE: junctions are not traversable in this session; verified refusal only, approval-through-link step not exercised')
+  }
   const sibling = sb.repo('sib', 'repos-evil')
   assert.equal(core.handle(sb.enroll, 'register', {root: sibling, worktree: sibling, provider: 'claude', session: 'k'}).status, 'PENDING_APPROVAL', 'prefix of the approved root is not inside it')
   const x = sb.project(core, 'twin', {dir: sb.repo('twin', 'repos/one')}), y = sb.project(core, 'twin', {dir: sb.repo('twin', 'repos/two')})
@@ -267,6 +275,7 @@ sbTest('identity edge cases: junction escape, sibling-prefix root, same basename
     assert.equal(r.project, x.id, 'case-insensitive path maps to the same project')
   }
   // the owner approves the outside project: it is then a real, separate voter
+  if (!traversable) return
   const pend = viaLink.project
   assert.equal(sb.ownerCall(core, 'approve', {project: pend}).status, 'APPROVED')
   const keyed = core.handle(sb.enroll, 'register', {root: link, worktree: link, provider: 'claude', session: 'j2'})
