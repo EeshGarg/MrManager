@@ -44,6 +44,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr fleet-monitor [--interval 60] [--once] [--plain]     (read-only live fleet dashboard for your own console; one status probe per refresh)
+  mr fleet-run --worker W --root REPO --job smoke|demo|install|test|build|validate|check     (owner only, CLI only: gates, send, run, ledger row)
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
@@ -102,6 +103,16 @@ async function main() {
     for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => { ac.abort(); setTimeout(() => process.exit(0), 100).unref() })
     const callOp = name => call(paths, name, {}, {token: tokenFor(paths, name, project())})
     await F.monitor({paths, callOp, signal: ac.signal, flags: {interval: flags.interval, once: !!flags.once, plain: !!flags.plain}})
+    return
+  }
+  if (cmd === 'fleet-run') {
+    const R = await import('./lib/fleetrun.mjs'), {redact} = await import('./lib/fleetmonitor.mjs')
+    const callOp = (name, args = {}) => call(paths, name, args, {token: tokenFor(paths, name, project())})
+    const proj = project()
+    const r = proj ? await R.fleetRun({worker: String(flags.worker ?? ''), job: String(flags.job ?? ''), cfg: loadConfig(paths), project: proj, callOp, root: proj.worktree ?? root})
+      : {ok: false, dispatched: false, refused: 'project_not_registered'}
+    console.log(redact(JSON.stringify(r, null, 2)))
+    process.exitCode = r.ok ? 0 : r.dispatched ? 1 : 3
     return
   }
   if (cmd === 'blockers') return print(await op('work_blockers'))
