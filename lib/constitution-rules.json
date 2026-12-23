@@ -1,0 +1,60 @@
+{
+  "schema": "mrm-constitution-rules/1",
+  "version": "0.1.0-draft",
+  "status": "draft_pending_owner_approval",
+  "note": "Single source of truth for legislative mechanics. The human-readable constitution (docs/CONSTITUTION.md) must state exactly these values; tests enforce that. Operational requirements apply now; newly created constitutional powers are not authoritative until the owner approves this draft.",
+  "cadence": {
+    "timezone": "UTC",
+    "session_minutes": 15,
+    "major_at_minutes": [0],
+    "mini_at_minutes": [15, 30, 45]
+  },
+  "roster": {
+    "denominator": "eligible_roster",
+    "one_representative_per_repository": true,
+    "service_votes": false
+  },
+  "thresholds": {
+    "ordinary": {
+      "headcount": {"num": 1, "den": 2, "strict": true},
+      "weight": {"num": 1, "den": 2, "strict": true}
+    },
+    "escalation": {
+      "headcount": {"num": 2, "den": 3, "strict": false},
+      "weight": {"num": 2, "den": 3, "strict": false}
+    },
+    "amendment_proposal": {
+      "headcount": {"num": 2, "den": 3, "strict": false},
+      "weight": {"num": 2, "den": 3, "strict": false}
+    },
+    "amendment_ratification": {
+      "headcount": {"num": 3, "den": 4, "strict": false},
+      "weight": {"num": 3, "den": 4, "strict": false}
+    }
+  },
+  "rounding": {
+    "headcount": "ceil_fraction_of_roster",
+    "weight": "exact_rational"
+  },
+  "missed_participation_causes": [
+    "representative_unavailable",
+    "repository_unavailable",
+    "provider_allowance_exhausted",
+    "network_interruption",
+    "scheduling_failure",
+    "authentication_failure",
+    "application_defect",
+    "explicit_abstention",
+    "other_documented"
+  ],
+  "immutable": [
+    "no_contradiction_of_us_constitution_principles",
+    "no_circumvention_of_law_or_provider_agreements",
+    "no_removal_of_security_boundaries",
+    "no_unauthorized_financial_activity",
+    "no_unrestricted_confidential_access",
+    "no_retroactive_legitimization",
+    "no_self_modifying_ratification_threshold",
+    "owner_reserved_changes_need_owner_approval"
+  ]
+}
