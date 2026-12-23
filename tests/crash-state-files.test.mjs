@@ -17,7 +17,7 @@ const TORN = ['', '{', '{"state":"op', 'null', '[]', '"text"', '12', '\u0000\u00
 const stateFile = (sb, n) => join(sb.paths.state, n)
 const put = (sb, n, text) => { mkdirSync(sb.paths.state, {recursive: true}); writeFileSync(stateFile(sb, n), text) }
 
-wrap('authwatch.json torn: core starts, breaker is closed by the file but a persisted browser hold is NOT lost (the DB keeps it)', async sb => {
+wrap('authwatch.json torn: core starts, breaker fails safe to OPEN (restore_invalid) and the persisted browser hold is NOT lost', async sb => {
   // Establish a persisted hold the way a trip does.
   let core = sb.core()
   setBrowserHold(core.db, {on: true, reason: 'authwatch: test trip', by: 'authwatch', now: sb.T0})
@@ -27,13 +27,15 @@ wrap('authwatch.json torn: core starts, breaker is closed by the file but a pers
     core = sb.core()
     try {
       const s = core.authState()
-      assert.equal(s.state, 'closed', `torn ${JSON.stringify(text)} -> ${s.state}`)   // documented: unreadable record cannot restore an open breaker
-      assert.equal(s.restoring ?? false, false)
+      // Validated restore (0.14): an unreadable record can never yield closed; it fails safe to open.
+      assert.equal(s.state, 'open', `torn ${JSON.stringify(text)} -> ${s.state}`)
+      assert.equal(s.reason, 'restore_invalid')
       assert.equal(browserHold(core.db).on, true, 'browser hold (SQLite) survives the torn breaker file')
       core.tick()
       await core.pollAuth()
-      const written = JSON.parse(readFileSync(stateFile(sb, 'authwatch.json'), 'utf8'))   // the next poll rewrites a valid file
-      assert.equal(written.state, 'closed')
+      assert.notEqual(core.authState().state, 'closed', 'a clean poll never closes a fail-safe open breaker')
+      const written = JSON.parse(readFileSync(stateFile(sb, 'authwatch.json'), 'utf8'))   // rewritten as a valid, versioned file
+      assert.equal(written.state, 'open'); assert.equal(written.version, 1)
     } finally { sb.closeCore(core) }
   }
 })
@@ -43,8 +45,8 @@ wrap('authwatch.json open with damaged fields still restores an OPEN breaker and
     put(sb, 'authwatch.json', JSON.stringify(rec))
     const core = sb.core()
     try {
-      assert.equal(core.authState().state, rec.state)
-      assert.equal(core.authState().restoring, true)
+      // Damaged records are invalid for the validated restore, so they open (never the weaker half_open, never closed).
+      assert.equal(core.authState().state, 'open', JSON.stringify(rec))
       assert.equal(browserHold(core.db).on, true, 'hold re-asserted at startup')
       await core.pollAuth()
       assert.notEqual(core.authState().state, 'closed', 'only an owner reset sequence can close it')

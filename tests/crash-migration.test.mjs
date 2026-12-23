@@ -45,11 +45,11 @@ const wrap = (name, fn, o = {}) => test(name, o, async () => {
 wrap('failure in the newest migration step: rolled back, data intact, pre-migration backup taken, retry succeeds', async sb => {
   const p = sb.paths
   seed(p, SCHEMA_VERSION - 1)
-  const failing = 'CREATE TABLE council_metadata_policy(x INTEGER); THIS IS NOT SQL;'
+  const failing = 'CREATE TABLE crash_probe_partial(x INTEGER); THIS IS NOT SQL;'
   await injecting(SCHEMA_VERSION, failing, () => assert.throws(() => open(p), /syntax error/i))
   let db = new DatabaseSync(p.db)
   assert.equal(schemaVersion(db), SCHEMA_VERSION - 1, 'version not advanced')
-  assert.equal(table(db, 'council_metadata_policy'), false, 'the partial CREATE TABLE was rolled back with the failed step')
+  assert.equal(table(db, 'crash_probe_partial'), false, 'the partial CREATE TABLE was rolled back with the failed step')
   assert.deepEqual(rows(db), [{id: 'e1', tokens: 100}, {id: 'e2', tokens: 50}])
   assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok')
   db.close()
@@ -58,7 +58,7 @@ wrap('failure in the newest migration step: rolled back, data intact, pre-migrat
   const bdb = new DatabaseSync(join(p.backups, b[0]))
   assert.equal(schemaVersion(bdb), SCHEMA_VERSION - 1); assert.equal(rows(bdb).length, 2); bdb.close()
   // Retry with the real migration completes.
-  db = open(p); assert.equal(schemaVersion(db), SCHEMA_VERSION); assert.equal(table(db, 'council_metadata_policy'), true); assert.equal(rows(db).length, 2); db.close()
+  db = open(p); assert.equal(schemaVersion(db), SCHEMA_VERSION); assert.equal(table(db, 'crash_probe_partial'), false); assert.equal(rows(db).length, 2); db.close()
 })
 
 wrap('failure between steps: committed steps stay, failed step is atomic, the next open resumes from the last good version', async sb => {
