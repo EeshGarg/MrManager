@@ -2,6 +2,16 @@
 
 The council is the per-pool, once-an-hour process that decides how the advisory budget (100 points per pool per hour) is split between approved projects. Points are an internal authorization budget. They are not provider credits, and nothing is enforced by them. Everything in this guide is checked against `council.mjs`, `lib/ops.mjs`, `mr.mjs`, and the council handlers in `lib/daemon.mjs`.
 
+**Relationship to the 15-minute legislature (0.14).** The hourly council keeps running unchanged alongside the legislature (`docs/LEGISLATURE.md`). This is the least disruptive correct migration: allocation plans, carry-over and transfers keep their tested semantics and existing clients keep working. The two bodies decide different things:
+
+| Body | Decides |
+|---|---|
+| Hourly council (this guide) | The per-pool 100-point allocation plan for the next hour, and point transfers within the hour |
+| Legislature, mini sessions (:15/:30/:45) | Routine operational matters: temporary allocation adjustments, surplus transfers, compute scheduling, starvation, underutilization, balancing, temporary priorities, coordination, bottlenecks, referrals to a major session |
+| Legislature, major sessions (:00) and extraordinary sessions | Organization-wide allocation policy, policy, strategy, disputes, infrastructure, amendments, escalations |
+
+A legislative decision that should change an hourly plan names `implementation.mechanism: hourly_council`; representatives then carry it out through `propose`/`vote` here (nothing is applied automatically). Allocation plans are not voted in the :00 major session in this release; that would change the council's tested lifecycle and is left for a later, separately tested migration.
+
 Read this first:
 
 - A council with **no proposals** is a valid outcome. With no winning plan, the governing plan carries over unchanged.

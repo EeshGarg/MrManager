@@ -25,7 +25,11 @@ async function world() {
   await alpha.call('statement', {epoch: E, task: SECRET_TEXT})
   await alpha.call('checkpoint', {label: 'alphacp', summary: 'alpha private checkpoint ' + SECRET_TEXT})
   await alpha.call('work_enqueue', {repo_ref: 'x', objective: SECRET_TEXT, priority: 2}).catch(() => {})
-  return {sb, d, alpha, beta, gamma, E}
+  // Legislature: a restricted proposal whose rationale and scope name alpha, so every legislature_* op is scanned with real content.
+  const leg = await alpha.call('legislature_propose', {rep_session: 's-quokkasecret', type: 'coordination', scope: {level: 'projects', projects: [alpha.id]}, duration_s: 900,
+    implementation: {mechanism: 'advisory_record', owner_action_required: false}, rationale: SECRET_TEXT + ' quokkasecret', basis: {priority: 'P1'}})
+  assert.equal(leg.ok, true, JSON.stringify(leg.json))
+  return {sb, d, alpha, beta, gamma, E, legSession: leg.data.session}
 }
 const leaks = (text, alpha) => [alpha.id, alpha.dir, alpha.dir.replace(/\\/g, '/'), alpha.dir.replace(/\\/g, '\\\\'), 'quokkasecret', SECRET_TEXT].filter(s => text.toLowerCase().includes(s.toLowerCase()))
 
@@ -53,7 +57,10 @@ test('no op leaks a restricted project to another project, the enrollment token 
       }
     }
     // with arguments that name the restricted project directly
-    for (const probe of [['request', {epoch: w.E, from: w.alpha.id, points: 1}], ['vote', {epoch: w.E, choice: w.alpha.id}], ['propose', {epoch: w.E, shares: {[w.alpha.id]: 100}, reason: 'x'}]]) {
+    const legP = {rep_session: 's-plainbeta', type: 'coordination', duration_s: 900, implementation: {mechanism: 'advisory_record', owner_action_required: false}, rationale: 'x'}
+    for (const probe of [['request', {epoch: w.E, from: w.alpha.id, points: 1}], ['vote', {epoch: w.E, choice: w.alpha.id}], ['propose', {epoch: w.E, shares: {[w.alpha.id]: 100}, reason: 'x'}],
+      ['legislature_session', {session: w.legSession}], ['legislature_agenda', {}], ['legislature_history', {}],
+      ['legislature_propose', {...legP, scope: {level: 'projects', projects: [w.alpha.id]}}], ['legislature_propose', {...legP, scope: {level: 'organization'}, terms: {pool: 'claude', to: w.alpha.id, points: 1}}]]) {
       const r = await w.d.api(w.beta.key, probe[0], probe[1])
       assert.deepEqual(leaks(JSON.stringify(r.json), w.alpha), [], probe[0])
     }

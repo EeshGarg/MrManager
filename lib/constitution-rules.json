@@ -2,7 +2,7 @@
   "schema": "mrm-constitution-rules/1",
   "version": "1.0.0",
   "status": "owner_approved",
-  "note": "Single source of truth for legislative mechanics. The human-readable constitution (docs/CONSTITUTION.md) must state exactly these values; tests enforce that. Operational requirements apply now; newly created constitutional powers are not authoritative until the owner approves this draft.",
+  "note": "Single source of truth for legislative mechanics. The human-readable constitution (docs/CONSTITUTION.md) must state exactly these values; tests enforce that. Approved by the owner as written on 2026-12-23; changes only by the amendment procedure (Article XIII).",
   "cadence": {
     "timezone": "UTC",
     "session_minutes": 15,
