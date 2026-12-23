@@ -148,7 +148,7 @@ test('basis never reaches audit, channel-visible summaries, briefing, reconcile 
     w.a.call('statement', {epoch: E, basis: {...BASIS, deadline: 'lt_1h', blocked_on: 'owner_decision'}})
     const rows = JSON.stringify(w.core.db.prepare('SELECT detail FROM audit').all())
     assert.ok(!rows.includes('lt_1h') && !rows.includes('owner_decision'), 'audit detail carries no basis')
-    for (const op of ['briefing', 'reconcile', 'status', 'diagnostics', 'health', 'selfeval', 'allocation']) {
+    for (const op of ['briefing', 'reconcile', 'status', 'diagnostics', 'health', 'selfeval', 'allocation', 'concurrency_advice', 'ops_metrics']) {
       const out = JSON.stringify(w.core.handle(w.b.key, op, {}))
       assert.ok(!out.includes('lt_1h') && !out.includes('owner_decision') && !out.includes(w.a.id), op + ' leaks')
     }
