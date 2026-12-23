@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fix (legislature): a missed-participation cause of `authentication_failure` is now inferred only from genuine credential failures. Audit rows for failed legislature calls carry `credential: true` only for `E_AUTH` or an unknown or ended representative session; "not on roster" and keeper-session refusals (also `E_FORBIDDEN`) no longer count.
+- Fix (legislature): `append` mapped every UNIQUE violation to `E_CONFLICT` ("already recorded"). Only the idempotency indexes do now; a `seq` or `hash` collision from a concurrent writer is retried against the new chain head (up to 3 attempts) and, if still colliding, surfaces as retryable `E_UNAVAILABLE`.
+- Fix (legislature): the default constitutional review now derives review flags from the decision's content (an `owner_config` implementation is owner-reserved authority under Article XV, so it is a violation without owner approval; nothing else is invented), and an unknown proposer is a `reviewer_not_independent` violation instead of skipping the check. Results stay advisory. Constitution text and rules are unchanged.
+- Fix (work queue): the tier classification floor is applied inside `enqueue` (new `floor` option), so the scheduler's diagnosis work item can no longer be stored below the project's tier floor. No other op writes or lowers a classification (`work_update` has no such field and rejects it).
+
 ## 0.16.0 - 2026-12-23
 
 - Pacing policy: new owner config keys `pacing.seven_day_mode` (`pace` default, or `lead`) and `pacing.seven_day_hard_stop` (default 97, percent of the weekly window actually used). In `lead` mode the 5-hour window steers and a weekly projection above 100% alone no longer decelerates or pauses; actual weekly use at or above the hard stop pauses new work in every mode, with no acceleration within 5 points of it. Advisory only; documented in `docs/REPORTING.md` 7b.
