@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Fix (coordinator memory rule): a worker counted as "full" when it was merely busy (one active lease, no idle CPU, or a disk shortfall), which could lift the coordinator to the 90% ceiling while workers still had RAM. "Full" now means measured available memory minus the worker's reserve is below the smallest job budget; anything else keeps the strict 70%.
+- Fix: a worker probe without a total memory figure (or with available above total) counted as `ok` and was admitted against the 2 GiB floor only. It is now `unknown_capacity` with zero admissible capacity.
+- Fix: a worker `last_seen` in the future (clock stepped back) counted as fresh; it is now stale.
+- Fix: volume free-space floors (25 GiB nvme, 10 GiB hdd) could be lowered by config; they can now only be raised.
+- Fix: a config file that exists but is corrupt or half-written silently fell back to the defaults, which have no classification tiers. Loading now keeps the last good config of the process, or fails with `E_CONFIG`; only a missing file means defaults.
+- Test: `every alternate blocked` assumed a port it could not bind itself stayed blocked; an ephemeral-range port held briefly by another process could come free and be taken by the daemon (seen once on the worker). The test now holds all ten ports itself, retrying with a fresh sandbox port.
+
 ## 0.16.0 - 2026-12-23
 
 - Pacing policy: new owner config keys `pacing.seven_day_mode` (`pace` default, or `lead`) and `pacing.seven_day_hard_stop` (default 97, percent of the weekly window actually used). In `lead` mode the 5-hour window steers and a weekly projection above 100% alone no longer decelerates or pauses; actual weekly use at or above the hard stop pauses new work in every mode, with no acceleration within 5 points of it. Advisory only; documented in `docs/REPORTING.md` 7b.
