@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.15.0 (unreleased)
+## 0.15.0 - 2026-12-23
 
 Schema 9 (migration adds `leg_records` and `leg_inbox`) and schema 10 (migration adds `compute_queue` and `compute_settings`); both back up first.
 
