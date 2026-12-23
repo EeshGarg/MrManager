@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.5 - 2026-12-23
+
 - Fix: the daemon could fail to start (exit code 1, seen on the 0.16.4 upgrade) when Windows refused the atomic rename of `discovery.json` because another process (another session or an MCP server) had it open (`EPERM`). `writeJsonAtomic` now retries `EPERM`/`EACCES`/`EBUSY` renames with a short bounded backoff (about 2 s) before raising.
 
 ## 0.16.4 - 2026-12-23
