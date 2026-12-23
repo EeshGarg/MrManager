@@ -8,6 +8,8 @@ No schema change (stays 6).
 - New project-readable op `fleet_plan`: the last tick's plan. Other projects' leases are counted, never named.
 - A sanitized channel notice (no names, hosts or paths) is published only when a worker's phase changes, not every tick.
 - AuthWatch: explicit validated `restore(saved)` on the breaker replaces the daemon's synthetic lockout-event replay. Persisted `state/authwatch.json` is now versioned (`version: 1`; unversioned legacy files still load if valid). A corrupt, malformed or unknown-version file fails safe to `open` with reason `restore_invalid`; restore never weakens an open breaker, preserves `tripped_at` and never auto-closes. Breaker semantics are otherwise unchanged.
+- New owner-side CLI `mr fleet-run --worker W --root REPO --job KIND`: refuses outside the schedule window or stop margin, on unknown or insufficient worker memory, for unregistered repositories and for classifications that forbid remote dispatch; otherwise runs fleet send then run, parses test counts and records a ledger row. Output is redacted. Not exposed on MCP.
+- New owner-only op `compute_job_record` (never on MCP) that appends one `compute_jobs` ledger row; first caller of `recordJob`.
 
 ## 0.13.0 - 2026-12-23
 
