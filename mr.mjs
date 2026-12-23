@@ -38,7 +38,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr channel [--addressed] [--limit N]
   mr hardware | staffing [--level 1|3|4] [--active development=4,testing=2] [--queue development=10]
   mr economics | knowledge | checkpoint --label L --summary S [--next N] | checkpoints
-  mr forecast | selfeval | utilization [--pool claude|codex]     mr reconcile | keepers
+  mr forecast | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
   mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
@@ -48,6 +48,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
+  mr classification_tiers                      (owner only: resolved tier per project; tiers are set in config.json)
   mr projects | approve <project> [--weight N --floor N] | deny <project>     (owner only)
   mr <operation> '<json>'                      mr tools`
 
@@ -144,7 +145,7 @@ async function main() {
     })
   }
   if (cmd === 'register') return print(await registerHere(paths, {root, provider: flags.provider ?? 'claude', session: flags.session, client: 'cli'}))
-  const simple = ['version', 'capabilities', 'health', 'status', 'usage', 'allocation', 'council', 'economics', 'knowledge', 'checkpoints', 'diagnostics', 'projects', 'shutdown', 'hardware']
+  const simple = ['version', 'capabilities', 'health', 'status', 'usage', 'allocation', 'council', 'economics', 'knowledge', 'checkpoints', 'diagnostics', 'projects', 'classification_tiers', 'shutdown', 'hardware']
   if (cmd === 'channel') return print(await op('channel', {...(flags.limit ? {limit: int(flags.limit, 'limit')} : {}), ...(flags.addressed ? {addressed_only: true} : {})}))
   if (simple.includes(cmd) && !rest[0]) return print(await op(cmd))
   if (cmd === 'staffing') {

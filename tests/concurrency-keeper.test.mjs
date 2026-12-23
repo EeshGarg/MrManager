@@ -6,6 +6,7 @@ import {mkdtempSync, readFileSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {race, spawnDriver} from './helpers/conc.mjs'
+import {processAlive} from '../lib/keeper.mjs'
 
 const env = {...process.env}
 const wrap = (name, fn) => test(name, {timeout: 55000}, async () => { const dir = mkdtempSync(join(tmpdir(), 'mr-conc-keeper-')); try { await fn(dir) } finally { rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 250}) } })
@@ -29,8 +30,13 @@ wrap('different roots never block each other: 6 processes, 6 projects, all acqui
   assert.equal(out.filter(o => o.acquired).length, 6)
 })
 
+// Windows reuses pids quickly under load. When the dead holder's pid already belongs to another process, the lock is
+// designed to keep answering 'running' until the heartbeat is LOCK_STALE_MS old (no double holder); such a round proves
+// that path instead, and a replacement round is run so that 4 genuine dead-pid takeovers are still required.
 wrap('takeover after the holder dies: 8 processes race for the stale lock, 4 rounds: exactly one new holder, matching the lock file', async dir => {
-  for (let round = 0; round < 4; round++) {
+  let proven = 0, reused = 0
+  for (let round = 0; proven < 4; round++) {
+    assert.ok(reused <= 4, `pid reuse made ${reused} rounds inconclusive; cannot prove takeover`)
     const id = 'tk-r' + round
     const holder = spawnDriver('keeper-lock', {lockDir: dir, projectId: id, root: '/work/' + id, hold: true}, env)
     try {
@@ -40,6 +46,14 @@ wrap('takeover after the holder dies: 8 processes race for the stale lock, 4 rou
       holder.kill(); await holder.exited
       const out = await race(contenders(dir, id, 8), env)
       assert.deepEqual(out.filter(o => o.error), [], 'no contender may crash during takeover')
+      if (processAlive(got.result.pid) && !out.some(o => o.pid === got.result.pid)) {
+        // pid reused by an unrelated process: the designed answer is 'running' for everyone, never a second holder.
+        assert.deepEqual(out.filter(o => o.acquired), [], `round ${round}: reused pid must not allow a takeover before the heartbeat is stale`)
+        for (const o of out) assert.equal(o.reason, 'running')
+        reused++
+        continue
+      }
+      proven++
       const winners = out.filter(o => o.acquired)
       assert.equal(winners.length, 1, `round ${round}: takeover produced ${winners.length} holders: ${JSON.stringify(out.map(o => [o.pid, o.acquired, o.reason, o.takeover?.why]))}`)
       assert.equal(winners[0].takeover.why, 'dead-pid'); assert.equal(winners[0].takeover.from, got.result.pid)

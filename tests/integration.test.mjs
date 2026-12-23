@@ -16,7 +16,7 @@ import {validate} from '../lib/schema.mjs'
 const wrap = (name, opts, fn) => test(name, async () => { const sb = await sandbox({tag: 'mr-int-', ...opts}); try { await fn(sb) } finally { await sb.cleanup() } })
 const keeperReg = (core, p, session = 'keeper-' + p.id) => core.handle(p.key, 'register', {root: p.dir, worktree: p.dir, provider: 'claude', session, client: 'keeper'})
 
-test('version and schema', () => { assert.match(VERSION, /^\d+\.\d+\.\d+$/); assert.equal(SCHEMA_VERSION, 8) })
+test('version and schema', () => { assert.match(VERSION, /^\d+\.\d+\.\d+$/); assert.equal(SCHEMA_VERSION, 11) })
 
 test('every op input schema uses only supported types', () => {
   const walk = s => { if (!s || typeof s !== 'object') return; if (s.type) assert.ok(['object', 'string', 'integer', 'number', 'array', 'boolean'].includes(s.type), s.type); for (const v of Object.values(s.properties ?? {})) walk(v); walk(s.items); if (typeof s.additionalProperties === 'object') walk(s.additionalProperties) }
@@ -123,6 +123,8 @@ wrap('new read-only ops answer for any registered caller and never fabricate', {
   assert.ok(p.call('utilization').promo.deadline_epoch > 0, 'promo deadline_epoch derived from config')
   const ca = p.call('concurrency_advice', {pool: 'claude'}).pools.claude
   assert.equal(ca.advisory, true); assert.equal(ca.direction, 'hold'); assert.equal(ca.limited_by, 'unknown_telemetry', 'no telemetry holds')
+  const pc = p.call('pacing', {pool: 'claude'}).pools.claude
+  assert.equal(pc.advisory, true); assert.equal(pc.state, 'unknown'); assert.equal(pc.action, 'hold', 'no telemetry holds'); assert.equal(pc.next_state, undefined)
   const om = p.call('ops_metrics', {})
   assert.equal(om.agent_idle_s.value === null || typeof om.agent_idle_s.value === 'number', true)
   assert.equal(om.compute_utilization.state, 'unknown'); assert.equal(om.compute_utilization.value, null)

@@ -64,6 +64,9 @@ test('unknown memory is a refusal, not zero load', async () => {
   assert.equal(checkMemory({mem_available: 5119}, 'test').ok, false)
   assert.equal(checkMemory({mem_available: 2048 + 512}, 'smoke').ok, true)
   assert.equal(checkMemory({mem_available: 6000}, 'test', 4096).ok, false, 'a raised reserve is honored')
+  // 90% ceiling: on a 32 GiB machine the reserve is 10% (3277 MiB), not 2 GiB.
+  assert.equal(checkMemory({mem_total: 32768, mem_available: 6348}, 'test').ok, false)
+  assert.equal(checkMemory({mem_total: 32768, mem_available: 6349}, 'test').need_mb, 3277 + 3072)
 })
 
 test('classification and authorization refusals', () => {
