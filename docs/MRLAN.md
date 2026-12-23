@@ -36,7 +36,7 @@
 - **Unknown is not available.** Missing, stale (> 120 s), unreachable or null CPU load, CPU, memory or volume telemetry gives `admissible_slots: 0` and 0 admissible space.
 - **Memory reserve.** Admissible memory is `mem_available - 2 GiB` (floored at 0), matching the fleet's own admission check (free >= 2 GiB + job budget; 512 MiB for `smoke`/`demo`, 3 GiB otherwise). The reserve can be raised per worker, never lowered. The requested memory is raised to the job budget.
 - **Sustained cap.** CPUs are placed against the **visible** count only, capped at `max_sustained_cpus`, default **50% of visible CPUs**, and by idle CPUs (`1 - cpu_load`). Keep the cap low on a worker with a cooling restriction until it is repaired. Active leases are subtracted, so workers are never oversubscribed. `max_jobs` (default 1) mirrors the fleet's one managed job per worker account.
-- **Duplicate prevention.** `acquireLease` runs in one `BEGIN IMMEDIATE` transaction (or a `SAVEPOINT` inside an open one) and a partial unique index allows one active lease per `job_key`. The same project asking again gets the existing lease back; another project is refused (`duplicate_job`).
+- **Duplicate prevention.** `acquireLease` runs in one `BEGIN IMMEDIATE` transaction (or a `SAVEPOINT` inside an open one) and a partial unique index allows one active lease per `(project, job_key)` (schema 7). The same project asking again gets the existing lease back. Another project using the same `job_key` is unaffected and learns nothing about it (job keys are scoped per project).
 - **Deterministic placement.** The worker/volume with the most admissible headroom (CPUs, then memory, then volume space) wins; ties go to the lowest name.
 
 ## Processor groups
@@ -93,7 +93,7 @@ Authoritative repositories and databases stay on the coordinator. Workers hold d
 
 ## Local fallback
 
-Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_*_ceiling`, `job_kind_not_allowed`, `capacity_unknown`, `insufficient_capacity`, `volume_*`, `hdd_io_limit`, quotas) returns `{granted: false, reason, fallback: {mode: 'local', from_checkpoint}}`. A heartbeat on a `lost` or `expired` lease returns the same hint with the last checkpoint label. The caller then runs the work locally.
+Every refusal (`never_remote`, `remote_not_authorized`, `above_*_ceiling`, `job_kind_not_allowed`, `capacity_unknown`, `insufficient_capacity`, `volume_*`, `hdd_io_limit`, quotas) returns `{granted: false, reason, fallback: {mode: 'local', from_checkpoint}}`. A heartbeat on a `lost` or `expired` lease returns the same hint with the last checkpoint label. The caller then runs the work locally.
 
 ## Accounting
 
@@ -121,9 +121,43 @@ Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_
 - `drainPlan(db, cfg, worker, now, {within_min: 30})` is pure planning: per active lease `let_finish`, `checkpoint_and_redistribute` (with an available target) or `checkpoint_and_run_local`, plus held snapshots to `retrieve_artifacts`, and `stop_dispatch_at`.
 - Telemetry defect: `DiskFreeGiB` of 0 together with a null `CpuLoadPercent` is parsed as unknown disk (`disk_unknown`), never as free or full; disk-dependent leases are refused with `telemetry_unknown`. The 2 GiB memory reserve stays (stricter than the owner's 1 GB minimum; it can be raised, never lowered).
 
+### Dated one-time exceptions
+
+For a single night (or any short period) the owner can open or close a worker without touching the permanent schedule. An exception is `{worker, start, end, kind: 'available'|'unavailable', reason}`; `start` and `end` are ISO 8601 times with a UTC offset (for example `2026-12-23T01:30:00-05:00`). Rules, all enforced and tested:
+
+- Owner only: op `worker_exception` (`auth: 'owner'`, never on MCP), `action` is `add`, `list` or `remove` (`id`). Example: `mr worker_exception '{"action":"add","worker":"precision","kind":"available","start":"2026-12-23T01:30:00-05:00","end":"2026-12-23T02:00:00-05:00","reason":"owner request"}'`. Every add and remove is audited.
+- At most 12 hours long; `end` must be after `start` and in the future when created; `reason` is scrubbed of control characters and sanitizer-flagged text and cut to 80 characters; at most 50 active exceptions.
+- Stored in table `worker_exceptions` (schema 7, `MIGRATION_SQL_EXCEPTIONS`; additive, `CREATE TABLE IF NOT EXISTS`). Expired exceptions are ignored immediately and deleted on `add`, `list`, `remove` and each probe refresh.
+- `availabilityC` reads `c.exceptions` (`withExceptions(c, loadExceptions(db, now))`; `availability(worker, now, cfg, exceptions)` takes them as an argument). `'available'` adds the interval `[start, end)` to the permanent windows (reason `exception_available`; an adjacent permanent window extends it). `'unavailable'` closes the worker (reason `exception_unavailable`), wins over any open window or available exception, and caps `window_end` of an earlier window at its start. Outside the exception, results are identical to the permanent schedule. The 5-minute stop margin and the job-length estimate apply before an exception's `end` exactly as for a scheduled window.
+- `createProbe`, `workerView` (so `acquireLease`, `listWorkers`, `workerAlerts`), `drainPlan` and `dispatchPlan` honor exceptions. A worker the exceptions leave closed is still never probed or woken.
+- `mr fleet-monitor` uses the same availability function (its former duplicate schedule table is gone) and reads active exceptions with `worker_exception list`; if that read fails it falls back to the permanent schedule, so it never wakes a worker on a guess.
+- Advisory: exceptions change when Mr. Manager will admit or probe work; they do not start, stop or power anything.
+
 ### Evidence ledger (`MIGRATION_SQL_V5`)
 
 Table `compute_jobs` (worker, job kind, snapshot id prefix of at most 12 chars, opaque repo label, queued/started/finished, transfer_s, exec_s, exit status, tests pass/fail, peak memory, optional local baseline). `recordJob(db, rec)` and `jobStats(db, {since, worker, job_kind})` (count, failures, failure_rate, median_exec_s, tests, time_saved_s against recorded local baselines) return `{ok: false, reason: 'ledger_unavailable'}` until V5 is applied. Wiring: apply `MIGRATION_SQL_V5` in the store after `MIGRATION_SQL`.
+## Running a job: `mr fleet-run`
+
+Owner-side CLI only (not an MCP tool, not an agent surface): `mr fleet-run --worker <name> --root <repo> --job <smoke|demo|install|test|build|validate|check>`. It wraps the external `fleet.mjs` (`status`, `send`, `run`) after these gates; any failure refuses with a closed reason code and nothing is sent or run:
+
+1. Config and registration: `mrlan.enabled`, `dispatch` not `disabled` (`auto` still needs `verified`), the repository is an APPROVED project, the worker is configured.
+2. Classification (same rules as `compute_lease`): the project has `remote: true`, its `max_classification` is below L3 and not above the worker's `allowed_classification`, and the job is in both `job_kinds` and the project's `trusted_job_kinds`.
+3. Schedule: `scheduleGate` (outside the window, or inside the 5 minute stop margin). A worker in downtime is never contacted.
+4. Capacity: one `status` probe. Available memory must be at least the 2 GiB reserve plus the job budget; unknown memory or a failed probe refuses (unknown is not capacity).
+
+Then `send` (fleet refuses tracked changes), `run`, and one ledger row through the owner op `compute_job_record` (daemon database; worker, job kind, snapshot prefix, project id as opaque label, transfer and exec seconds, exit status, test counts). A failed `send` is recorded with its status. Test counts come from `ℹ tests/pass/fail N` (or TAP `# ...`) lines in the output and are omitted, never zero, when absent. The schedule gate uses the default 10 minute estimate (the CLI has no ledger read). Output is JSON with a redacted tail; IPs, host names, user names, tokens and paths are masked. Exit codes: 0 success, 1 dispatched but failed, 3 refused.
+
 ## CLI, API and MCP (once wired)
 
-Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` (project). None accepts a command; MCP exposes only these, never SSH or a shell.
+Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` and `fleet_plan` (project, read-only). None accepts a command; MCP exposes only these, never SSH or a shell.
+
+## Fleet plan (advisory, per daemon tick)
+
+Each daemon tick (MrLAN enabled) runs `fleetPlan` over the stored worker telemetry: no probe, no network, no model call. Phases per worker:
+
+- `available`: in its window (or always-on) with known CPU, memory and disk telemetry.
+- `draining`: the window closes within 30 minutes (STOP_MARGIN_S applies to new dispatch) or the worker is in downtime but still holds active leases. The drain plan lists each lease as `let_finish`, `checkpoint_and_redistribute` (with an admissible target) or `checkpoint_and_run_local`, plus held snapshots to retrieve.
+- `offline_expected`: scheduled downtime. Never an alert.
+- `unknown`: scheduled available but unreachable, stale or missing CPU, memory or disk telemetry. Unknown is never reported as available.
+
+The plan is persisted in the daemon state file and read through `fleet_plan` (project auth; other projects' leases appear only as a count). It records advice only and never stops, kills or moves a job. A sanitized notice is published to the channel only when a worker's phase changes; it carries no worker names, hosts, paths or project names. Tests: `tests/fleetplan.test.mjs`.

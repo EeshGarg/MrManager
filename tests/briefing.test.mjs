@@ -35,12 +35,19 @@ test('promo events fire once, in order, survive restart via persisted state', ()
   const reset = due.at(-1)
   assert.equal(reset.automatic, false); assert.match(reset.note, /never automatic/)
   assert.equal(schedule(D('2026-12-24T20:00:00Z'), {events: DEFAULT_PROMO_EVENTS, state: restored, briefing: false}).length, 0)
+  // Evening reset reviews before the 2026-12-25 02:59 EST expiry; reminders only, inside contact hours.
+  const eve = schedule(D('2026-12-24T22:00:30Z'), {events: DEFAULT_PROMO_EVENTS, state: restored, briefing: false})
+  assert.deepEqual(eve.map(d => d.kind), ['reset_review'])
+  const last = schedule(D('2026-12-25T01:30:30Z'), {events: DEFAULT_PROMO_EVENTS, state: restored, briefing: false})
+  assert.deepEqual(last.map(d => d.kind), ['reset_final_review'])
+  for (const d of [...eve, ...last]) { assert.equal(d.automatic, false); assert.match(d.note, /never automatic/); assert.match(d.note, /02:59 EST/) }
 })
 
 test('events long past are recorded missed, not fired', () => {
   const st = newScheduleState()
   assert.equal(schedule(D('2026-12-26T00:00:00Z'), {events: DEFAULT_PROMO_EVENTS, state: st, briefing: false}).length, 0)
-  assert.equal(Object.keys(st.missed).length, 4)
+  assert.equal(Object.keys(st.missed).length, DEFAULT_PROMO_EVENTS.length)
+  assert.equal(DEFAULT_PROMO_EVENTS.length, 6)
 })
 
 test('contact hours 08:00-21:00 Detroit', () => {
