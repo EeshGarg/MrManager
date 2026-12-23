@@ -1,0 +1,10 @@
+{
+  "name": "mrmanager",
+  "version": "0.7.0",
+  "description": "Mr. Manager: deterministic local multi-project AI resource coordination (advisory)",
+  "type": "module",
+  "private": true,
+  "engines": {"node": ">=22.13"},
+  "bin": {"mr": "mr.mjs", "mrmanager": "mr.mjs"},
+  "scripts": {"test": "node --disable-warning=ExperimentalWarning --test test.mjs", "demo": "node demo.mjs"}
+}
