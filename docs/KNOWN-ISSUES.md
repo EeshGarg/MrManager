@@ -1,0 +1,78 @@
+# Known issues
+
+## Intermittent failures of the sandboxed install/daemon integration test
+
+Test: `test.mjs` -> "sandboxed install, registration, MCP, live council, transfers, restart, uninstall".
+A passing rerun was never treated as evidence of a fix. Investigation found **three independent causes**; two are
+confirmed, one is confirmed by a captured failure and a deterministic unit test.
+
+### Symptom
+
+The test failed intermittently on a development machine (1 of 326 once; 343 of 344 in a later full run, probably the
+same test, unconfirmed), first seen at `assert.equal(disc.daemon.running, true)`, while the machine was busy.
+Reruns passed.
+
+### Cause 1 (confirmed): test picked a port inside a Windows excluded port range
+
+The test chose its daemon port at random in 50000-61999. That range overlaps TCP excluded port ranges
+(`netsh interface ipv4 show excludedportrange protocol=tcp`; they change over time and covered roughly 9% of it on the
+test machine). Binding such a port fails with `listen EACCES`, so the daemon exits before writing `daemon.json` or the
+`running: true` discovery file; `mr install` reports `daemon NOT running`, discovery keeps `running: false`, and the
+assertion fails. A rerun picks another port and passes.
+
+Evidence: a loaded run failed at exactly this assertion although the test waited 30 s (daemon start window) plus 60 s,
+which rules out "daemon merely slow". Deterministic reproduction with no load: `mr install` with `"port": 50300`
+gives `daemon exited with code 1: listen EACCES: permission denied 127.0.0.1:50300`. A bare `net` listener gets EACCES
+on 50300 and 59100 and succeeds on 50010 and 55000. Not confirmed: that the two historical failures were EACCES (the old
+code recorded no reason and the sandbox was deleted). Load is probably coincidence for this cause.
+
+### Cause 2 (confirmed): a git timeout was reported as "not a registered repository"
+
+`discoverProject` ran `git` with a 10 s deadline, and `tryProject` swallowed every error as `null`, which the
+client turns into `E_NOT_REGISTERED: run inside a registered Git repository`. On a loaded host a `git` spawn can exceed
+10 s (spawns of ~15 s were measured on the test machine). Captured failure: `daemon restart` returned at 08:44:02, the
+next call `beta vote` returned at 08:44:12 (10.35 s later) with
+`E_NOT_REGISTERED "run inside a registered Git repository or pass --root"` although `beta` is registered.
+The same mechanism explains earlier loaded failures at different assertions (status, vote, health, register reply
+returning an error object instead of data) that were seen before this diagnostic was added; those individual
+responses were not captured, so that attribution is probable, not proven for each.
+
+### Cause 3 (confirmed, secondary): fixed 10 s MCP wait and a leaked MCP child
+
+The MCP step waited at most 10 s for three replies; under load they arrive later. The failing assertion then left the
+spawned MCP child running, which kept the sandbox open and made the test **hang for over 15 minutes** (the 240 s test
+timeout did not end the process).
+
+### Reproduction method and rates
+
+Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept free), started and stopped by PID, then
+`node --test --test-name-pattern="sandboxed install" test.mjs`, repeated.
+
+- Before any fix: loaded attempts hit the `daemon.running` assertion (1 of 4 in one batch), the MCP wait/hang (1 of 1 in
+  the first batch), and later mid-test errors.
+- After fixing Cause 1 and 3 but before Cause 2, about 60 loaded runs (several batches, two of them accidentally
+  overlapping, so counts are approximate) failed roughly 1 in 8, always at a different assertion, always an error
+  response from a normal call. The one failure captured with full diagnostics was Cause 2.
+- After all fixes: **24 of 24 loaded runs passed** (one batch). That is a lower bound on reliability, not proof;
+  at the prior ~12% failure rate the chance of 24 clean runs by luck is about 4%.
+
+### Fixes
+
+- `test.mjs`: daemon port comes from the OS (`listen(0)`); `daemon.running` assertion kept, preceded by a bounded 60 s
+  readiness poll with the install steps in its message; MCP wait bounded at 60 s; the MCP child is always killed in
+  `finally`; failures print the last 8 calls/responses and daemon-log tail (stderr only); a few assertions gained
+  messages carrying the response. No assertion was removed or loosened.
+- `lib/client.mjs`: `startDaemon` returns at once when the daemon process exits during start-up, with `exit_code` and
+  the last daemon-log line (previously a silent 10 s wait and no reason). `tryProject` returns `null` only for a
+  genuine non-Git directory and rethrows `E_UNAVAILABLE`.
+- `lib/identity.mjs`: git deadline raised to 30 s (override `MR_GIT_TIMEOUT_MS`); a timeout throws `E_UNAVAILABLE`
+  ("git did not answer ... retry") instead of `E_NOT_GIT`.
+- Regression tests: `tests/daemon-start-failure.test.mjs` (unbindable port is reported in under 9 s with the reason;
+  fails on the old behavior) and `tests/git-timeout.test.mjs` (forced git timeout is `E_UNAVAILABLE`, not `null`;
+  fails on the old behavior).
+
+### Open
+
+- Real installs still use the configured/default port; if it lands in an excluded range the daemon cannot start and
+  the user now sees why, but there is no automatic fallback port (not implemented).
+- Git spawn latency of >30 s would still fail the call, but now with an accurate error.
