@@ -293,3 +293,29 @@ test('compartments: hidden projects see nothing of each other through the daemon
   } finally { await sb.cleanup() }
 })
 
+
+test('classification tiers: strict refuses remote providers; elevated needs an owner-trusted provider', () => {
+  let tier = 'strict'
+  const db = new DatabaseSync(':memory:')
+  for (let i = 1; i <= SCHEMA_VERSION; i++) db.exec(MIGRATIONS[i])
+  const h = createHandlers({db, now: () => T0, tierOf: () => tier})
+  h.provider_register(OWNER, {id: 'duet', environment: 'remote sandbox', concurrency_limit: 2})
+  h.provider_update(OWNER, {id: 'duet', auth_status: 'ok', repo_authorization: {repo: REPO, level: 'write', evidence: 'owner confirmed'}})
+  assert.equal(h.provider_status(OWNER, {id: 'duet'}).providers[0].trusted_for_elevated, false, 'default is not trusted')
+  assert.throws(() => h.assignment_create(P1, base()), e => e.code === 'E_FORBIDDEN' && /tier_strict/.test(e.message))
+  h.provider_update(OWNER, {id: 'duet', trusted_for_elevated: true})
+  assert.throws(() => h.assignment_create(P1, base()), e => e.code === 'E_FORBIDDEN' && /tier_strict/.test(e.message), 'trust never lifts strict')
+  assert.equal(db.prepare('SELECT COUNT(*) n FROM assignments').get().n, 0)
+  tier = 'elevated'
+  h.provider_update(OWNER, {id: 'duet', trusted_for_elevated: false})
+  assert.throws(() => h.assignment_create(P1, base()), e => e.code === 'E_FORBIDDEN' && /tier_elevated_untrusted/.test(e.message))
+  h.provider_update(OWNER, {id: 'duet', trusted_for_elevated: true})
+  const id = h.assignment_create(P1, base()).assignment.id
+  tier = 'standard'
+  assert.equal(h.assignment_update(P1, {id, status: 'dispatched', coordinator: 'c1', current_head: SHA}).assignment.status, 'dispatched')
+  const id2 = h.assignment_create(P1, base({scope: ['docs']})).assignment.id
+  tier = 'strict'
+  assert.throws(() => h.assignment_update(P1, {id: id2, status: 'dispatched', coordinator: 'c1', current_head: SHA}), e => e.code === 'E_FORBIDDEN', 'a tier raised after creation blocks dispatch')
+  assert.equal(code(() => validate(OPS.provider_update.input, {id: 'duet', trusted_for_elevated: 'yes'})), 'E_INVALID')
+  assert.equal(OPS.provider_update.auth, 'owner')
+})

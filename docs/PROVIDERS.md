@@ -45,6 +45,7 @@ deploy or release).
   `cancelled`. Only moves listed in `TRANSITIONS` (`lib/assignments.mjs`) are allowed; others raise `E_CONFLICT`.
 - Dispatch (`queued` to `dispatched`) needs a live provider, `auth_status` ok, `write` or `pr` authorization for the repository, a
   concurrency slot, and the single dispatch lease (`coordinator`, 300 s, renewable only by its holder).
+- Classification tiers (owner config, `lib/tiers.mjs`): a `strict` project is never assigned to a remote provider (`E_FORBIDDEN`, `tier_strict`). An `elevated` project needs a provider the owner marked `trusted_for_elevated` (default false; `tier_elevated_untrusted`). Both are checked again at dispatch.
 - Assignments belong to the creating project. Other projects get `E_NOT_FOUND`, exactly as for a nonexistent id.
 
 Ops: `assignment_create`, `assignment_get`, `assignment_list`, `assignment_update`, `assignment_cancel`, `assignment_manifest`,
