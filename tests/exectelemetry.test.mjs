@@ -151,3 +151,18 @@ test('ledger table absent: no throw, results still counted', () => {
     assert.equal(r.remote.completed, 1); assert.equal(r.sources.ledger_rows, 0)
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })
+
+test('result files with a UTF-8 byte-order mark (PowerShell-written, as on real workers) are read, not dropped', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-exectel-bom-'))
+  try {
+    const s = 'abcdef012345-0123456789ab', t = Math.floor(Date.now() / 1000)
+    mkdirSync(join(dir, s))
+    const doc = {id: s, job: 'test', state: 'done', exit: 0, started: new Date((t - 200) * 1000).toISOString(), finished: new Date((t - 1) * 1000).toISOString(),
+      peak_mem_mib: {value: 2343.1, measured: true}, wall_s: {value: 198.8, measured: true}}
+    writeFileSync(join(dir, s, 'run-test.json'), '\uFEFF' + JSON.stringify(doc))
+    const r = T.readResultsDir(dir, {fromS: t - 3600})
+    assert.equal(r.entries.length, 1)
+    assert.equal(r.entries[0].peak_mem_mib.value, 2343.1)
+    assert.equal(r.entries[0].peak_mem_mib.measured, true)
+  } finally { rmSync(dir, {recursive: true, force: true}) }
+})
