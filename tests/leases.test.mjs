@@ -6,6 +6,18 @@ import {validate} from '../lib/schema.mjs'
 import * as L from '../lib/leases.mjs'
 
 const MiB = 1048576
+
+test('reserve: the larger of 2 GiB or 10% of total memory stays free (at most 90% of RAM in use)', () => {
+  assert.equal(L.reserveFor(16384), 2048)
+  assert.equal(L.reserveFor(20480), 2048)
+  assert.equal(L.reserveFor(31846), 3185)
+  assert.equal(L.reserveFor(65536), 6554)
+  const cap = {mem_total_mib: 32768, mem_free_mib: 8000, cpu_idle_pct: 90, disk_free_mib: 100000}
+  const used = {mem: 0, cpu: 0, disk: 0}
+  assert.deepEqual(L.fit(cap, used, {mem_mib: 4723, cpu_pct: 10, disk_mib: 0}).reasons, [])           // 4723 + 3277 = 8000
+  assert.deepEqual(L.fit(cap, used, {mem_mib: 4724, cpu_pct: 10, disk_mib: 0}).reasons, ['insufficient_memory'])
+  assert.deepEqual(L.fit({...cap, mem_free_mib: 32768}, {mem: 29000, cpu: 0, disk: 0}, {mem_mib: 492, cpu_pct: 1, disk_mib: 0}).reasons, ['insufficient_memory']) // 29492 > 90%
+})
 const sample = (o = {}) => ({mem_total_bytes: 16384 * MiB, mem_free_bytes: 12288 * MiB, cpu_count: 8, cpu_load: 0.1, disk_free_mib: 100000, ...o})
 function setup() {
   const db = new DatabaseSync(':memory:')
