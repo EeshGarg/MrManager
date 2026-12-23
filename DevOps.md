@@ -22,6 +22,13 @@ While a suite runs, the session moves on to independent work.
 4. The coordinator must have at least 2 GiB of RAM free before sending. The dispatcher refuses otherwise.
 5. Precision only inside 08:00–22:00 America/Detroit, bounded workloads only. Never wake it.
 
+## Provisioning a missing tool (owner, local, per-user)
+
+1. Add a pinned entry (https URL, SHA-256, `verify`) to the owner-local `installers.json` (docs/TESTDEPS.md).
+2. `mr provision_plan_steps '{"name":"<tool>"}'` prints the exact step list and a `confirm` token. Review it.
+3. `mr provision_execute '{"name":"<tool>"}'` is a dry run. To run: `mr provision_execute '{"name":"<tool>","dryRun":false,"confirm":"<token>"}'`.
+4. Any change to the allowlist entry changes the token and the run is refused. Details and limits: docs/PROVISION.md.
+
 ## Release
 
 1. Integrate agent branches into `release/vX.Y` and resolve conflicts by keeping both sides' intent.
