@@ -23,6 +23,7 @@ Schema 7 (migration adds `worker_exceptions`; backs up first).
 - `port_fallback: false` in config.json disables the fallback. All clients already resolve the port through discovery first.
 - Install edge-case tests (`tests/install-edge-*.test.mjs`): awkward paths (spaces, unicode, apostrophes, `%`/`&`, long), shim quoting and execution, read-only files, `current` as junction vs copied folder across upgrade/rollback/repair/uninstall, interrupted upgrades, data reuse after uninstall, newer-schema refusal, concurrent upgrades.
 - Fix: `mr repair` now restores a half-copied version folder from the running source (an interrupted upgrade left `current` without `mr.mjs`) and no longer throws when the daemon cannot start; it reports the failure in its steps instead.
+- Property and fuzz tests (`tests/property-*.test.mjs`, seeded, replay with `MR_PROP_SEED`): schema validation over every op, basis, compartment scrub, channel sanitizer and council invariants. Fix found by them: `makeViewer` now scrubs upper-case hidden ids and paths with mixed or doubled separators, and replaces paths before bare ids even when the path pattern is shorter.
 
 ## 0.13.0 - 2026-12-23
 
