@@ -48,6 +48,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
+  mr classification_tiers                      (owner only: resolved tier per project; tiers are set in config.json)
   mr projects | approve <project> [--weight N --floor N] | deny <project>     (owner only)
   mr <operation> '<json>'                      mr tools`
 
@@ -144,7 +145,7 @@ async function main() {
     })
   }
   if (cmd === 'register') return print(await registerHere(paths, {root, provider: flags.provider ?? 'claude', session: flags.session, client: 'cli'}))
-  const simple = ['version', 'capabilities', 'health', 'status', 'usage', 'allocation', 'council', 'economics', 'knowledge', 'checkpoints', 'diagnostics', 'projects', 'shutdown', 'hardware']
+  const simple = ['version', 'capabilities', 'health', 'status', 'usage', 'allocation', 'council', 'economics', 'knowledge', 'checkpoints', 'diagnostics', 'projects', 'classification_tiers', 'shutdown', 'hardware']
   if (cmd === 'channel') return print(await op('channel', {...(flags.limit ? {limit: int(flags.limit, 'limit')} : {}), ...(flags.addressed ? {addressed_only: true} : {})}))
   if (simple.includes(cmd) && !rest[0]) return print(await op(cmd))
   if (cmd === 'staffing') {
