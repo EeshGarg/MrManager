@@ -123,6 +123,8 @@ wrap('new read-only ops answer for any registered caller and never fabricate', {
   assert.ok(p.call('utilization').promo.deadline_epoch > 0, 'promo deadline_epoch derived from config')
   const ca = p.call('concurrency_advice', {pool: 'claude'}).pools.claude
   assert.equal(ca.advisory, true); assert.equal(ca.direction, 'hold'); assert.equal(ca.limited_by, 'unknown_telemetry', 'no telemetry holds')
+  const pc = p.call('pacing', {pool: 'claude'}).pools.claude
+  assert.equal(pc.advisory, true); assert.equal(pc.state, 'unknown'); assert.equal(pc.action, 'hold', 'no telemetry holds'); assert.equal(pc.next_state, undefined)
   const om = p.call('ops_metrics', {})
   assert.equal(om.agent_idle_s.value === null || typeof om.agent_idle_s.value === 'number', true)
   assert.equal(om.compute_utilization.state, 'unknown'); assert.equal(om.compute_utilization.value, null)

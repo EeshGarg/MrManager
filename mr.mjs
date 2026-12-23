@@ -38,7 +38,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr channel [--addressed] [--limit N]
   mr hardware | staffing [--level 1|3|4] [--active development=4,testing=2] [--queue development=10]
   mr economics | knowledge | checkpoint --label L --summary S [--next N] | checkpoints
-  mr forecast | selfeval | utilization [--pool claude|codex]     mr reconcile | keepers
+  mr forecast | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
   mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
