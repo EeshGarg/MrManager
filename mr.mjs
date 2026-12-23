@@ -44,6 +44,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
+  mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
   mr projects | approve <project> [--weight N --floor N] | deny <project>     (owner only)
   mr <operation> '<json>'                      mr tools`
@@ -82,6 +83,10 @@ async function main() {
   if (cmd === 'help' || flags.help) return console.log(HELP)
   if (cmd === 'tools') return print(mcpTools())
   if (cmd === 'mcp') { const {mcp} = await import('./lib/mcp.mjs'); return mcp(paths, {provider: flags.provider ?? 'claude', root: flags.root}) }
+  if (cmd === 'mcp-config') {
+    const {mcpConfig} = await import('./lib/mcpconfig.mjs')
+    return print(mcpConfig(paths, loadConfig(paths), {root, provider: flags.provider ?? 'claude', write: !!flags.write, force: !!flags.force}))
+  }
   if (cmd === 'daemon') {
     const sub = rest[0] ?? 'status'
     if (sub === 'run') { const {serve} = await import('./lib/daemon.mjs'); return serve(paths) }

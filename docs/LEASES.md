@@ -55,3 +55,21 @@ Light work and P0-P2 callers are never gated. Callers should poll or wait for th
 4. Publish returned `notifications` on the shared channel (coordinator); keep any enforcement flag off.
 5. Repos call `lease_admit` before heavy work and `lease_request`/`lease_release` around it; add CLI/doc generation entries if docs derive from `OPS`.
 6. Add `tests/leases.test.mjs` to the test run; run `node --disable-warning=ExperimentalWarning --test tests/leases.test.mjs`.
+
+## Observation layer (enforcement gate)
+Policy: enforcement may only be activated after observation-mode evidence passes. `ENFORCEMENT` stays `false`; nothing here flips it.
+- `MIGRATION_SQL_V3` creates `observations(t, kind 'request'|'admit', project, priority, heavy, decision, would_block, blocking_lease, reason, measured_mem_free, measured_cpu_idle)`. Unknown measurements are NULL.
+- `admit()` and `request()` record one row per decision **only if the table exists** (feature-detected per call); recording is best-effort, never throws and never alters a decision. `admit(db, {project, priority, heavy, now?, sample?})` — `now`/`sample` are for recording only (the handler passes them; without a sample the row has NULL telemetry).
+- `would_block`: admit → not ok; request → any decision other than `granted`.
+- `observeReport(db, {since=0, minObservations=200, minSpanS=86400, maxWouldBlockRate=0.25, fpWindowS=60})` → `{total, span_s, would_block, would_block_rate, would_block_by_priority:{'P4<-P0':n}, false_positive_candidates:[{...released_after_s}], unknown_telemetry:{decisions, grants}, enforcement_ready, reasons[]}`.
+  `enforcement_ready` is true only with ≥N observations spanning ≥24 h, **zero grants on unknown telemetry** (mem free unmeasured, or heavy with cpu idle unmeasured), and would-block rate below the threshold. Reasons: `insufficient_observations`, `insufficient_span`, `grants_on_unknown_telemetry`, `would_block_rate_too_high`. Table absent → `{available:false, enforcement_ready:false, reasons:['observations_table_missing']}`. The 0.25 rate threshold is a placeholder: set the real policy value.
+- False-positive candidate: a would-block whose `blocking_lease` ended within `fpWindowS` after the decision (request rows carry no blocking lease, so only admit rows can qualify).
+
+## Security / retention
+- `owned()` returns `E_NOT_FOUND` ("lease not found") for both missing and other-project leases (no id-enumeration oracle).
+- `prune(db, {now, keep_s = 7*86400})` → `{leases, observations}` deletes released/expired/reclaimed/cancelled leases with `ended < now-keep_s` and observations with `t < now-keep_s`; live/queued leases are never deleted. Call from the maintenance timer.
+
+### Observation wiring (coordinator)
+1. Append `MIGRATION_SQL_V3` to `MIGRATIONS` in `lib/store.mjs` after the leases migration; bump `SCHEMA_VERSION`.
+2. Daemon maintenance timer: also call `prune(db, {now})`.
+3. Expose `observeReport` read-only (e.g. an owner-auth op or CLI); review it before any enforcement change.

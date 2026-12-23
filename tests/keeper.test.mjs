@@ -178,7 +178,11 @@ test('autostartEntry produces the HKCU Run command without touching the registry
   const e = autostartEntry('/work/demo', {app: 'C:\\Apps\\MrManager\\current'})
   assert.equal(e.key, 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run')
   assert.equal(e.command, 'conhost.exe --headless node "C:\\Apps\\MrManager\\current\\mr.mjs" keeper run --root "/work/demo"')
-  assert.match(e.name, /^MrManagerKeeper-demo$/)
+  assert.match(e.name, /^MrManagerKeeper-demo-[0-9a-f]{8}$/)
+  const other = autostartEntry('/elsewhere/demo', {app: 'C:\\Apps\\MrManager\\current'})
+  assert.notEqual(other.name, e.name, 'same folder name in different roots must not collide')
+  assert.equal(autostartEntry('/work/demo/').name, e.name, 'trailing separator does not change identity')
+  assert.match(autostartEntry('C:\\').command, /--root "C:\\\."$/, 'drive root does not escape the closing quote')
 })
 
 test('status lists keepers with pid, alive, last_cycle, last_result, version; heartbeat declares kind keeper', async () => {
