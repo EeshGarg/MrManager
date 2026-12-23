@@ -80,7 +80,7 @@ Authoritative repositories and databases stay on the coordinator. Workers hold d
 ### Owner checklist (applied by MrLAN/fleet, not by Mr. Manager)
 
 - [ ] Dedicated directories exist on each volume and nothing else is stored there.
-- [ ] The worker account (MrWorker) has Modify only within those dedicated directories and no access to unrelated folders.
+- [ ] The dedicated worker account has Modify only within those dedicated directories and no access to unrelated folders.
 - [ ] SCP staging and remote execution use the same configured volume paths (update the fleet staging and job roots together).
 - [ ] The fleet reports per-volume free space; `compute_storage` shows known free space for every volume.
 - [ ] Floors hold under load (25 GiB NVMe / 10 GiB HDD in the example) and HDD I/O stays serialized.
@@ -111,6 +111,19 @@ Every refusal (`duplicate_job`, `never_remote`, `remote_not_authorized`, `above_
 4. Confirm the storage checklist above and the sustained-load cap for any worker with a cooling restriction.
 5. Only then set `mrlan.verified: true` and `dispatch: "auto"`. Even then, `L2`+ is never dispatched automatically and `L3`/`L4` never run remotely.
 
+## Availability schedule
+
+`mrlan.schedule` maps a worker to `{"always": true}` or `{"windows": [{"start": "08:00", "end": "22:00"}], "tz": "America/Detroit"}` (DST aware; `end <= start` wraps past midnight). Defaults: `bessie` always, `precision` 08:00-22:00 America/Detroit; unlisted workers are always available (the G16 coordinator is local). Invalid entries are ignored and the default applies.
+
+- `availability(worker, now, cfg)` returns `{available, reason: 'always'|'scheduled_window'|'scheduled_downtime', window_end, minutes_left, next_window_start}` (`now`/`window_end` in epoch seconds).
+- `acquireLease` and `dispatchPlan(lease, cfg, now, db)` refuse new work on a worker in downtime (`scheduled_downtime`) or when the estimated duration would cross `window_end` minus a 5-minute margin (`window_closing`). The estimate is the median `exec_s` of the last 50 ledger jobs of that kind, default 10 minutes. Other available workers are still considered.
+- A worker in scheduled downtime is **not probed** (no SSH, never woken); its state is `offline_expected`, not an error, with no backoff. `workerAlerts()` never reports it.
+- `drainPlan(db, cfg, worker, now, {within_min: 30})` is pure planning: per active lease `let_finish`, `checkpoint_and_redistribute` (with an available target) or `checkpoint_and_run_local`, plus held snapshots to `retrieve_artifacts`, and `stop_dispatch_at`.
+- Telemetry defect: `DiskFreeGiB` of 0 together with a null `CpuLoadPercent` is parsed as unknown disk (`disk_unknown`), never as free or full; disk-dependent leases are refused with `telemetry_unknown`. The 2 GiB memory reserve stays (stricter than the owner's 1 GB minimum; it can be raised, never lowered).
+
+### Evidence ledger (`MIGRATION_SQL_V5`)
+
+Table `compute_jobs` (worker, job kind, snapshot id prefix of at most 12 chars, opaque repo label, queued/started/finished, transfer_s, exec_s, exit status, tests pass/fail, peak memory, optional local baseline). `recordJob(db, rec)` and `jobStats(db, {since, worker, job_kind})` (count, failures, failure_rate, median_exec_s, tests, time_saved_s against recorded local baselines) return `{ok: false, reason: 'ledger_unavailable'}` until V5 is applied. Wiring: apply `MIGRATION_SQL_V5` in the store after `MIGRATION_SQL`.
 ## CLI, API and MCP (once wired)
 
 Operations (`OPS_FRAGMENT`) merge into the registry, so CLI, HTTP and MCP derive from them: `compute_status` and `compute_storage` (auth any, read-only), and `compute_lease`, `compute_release`, `compute_heartbeat`, `compute_snapshot`, `compute_cleanup` (project, mutations), `compute_usage` (project). None accepts a command; MCP exposes only these, never SSH or a shell.
