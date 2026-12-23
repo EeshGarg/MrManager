@@ -3,7 +3,9 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {sandbox, VOTE} from './helpers/sandbox.mjs'
-import {PSEUDO} from '../lib/compartments.mjs'
+import {PSEUDO, pseudonym} from '../lib/compartments.mjs'
+import {readFileSync} from 'node:fs'
+import {join} from 'node:path'
 import {BASIS_FIELDS, pickBasis} from '../lib/basis.mjs'
 import {OPS} from '../lib/ops.mjs'
 import {MIGRATIONS, schemaVersion} from '../lib/store.mjs'
@@ -18,13 +20,8 @@ async function world() {
 }
 const roster = (core, who) => Object.keys(core.handle(who.key, 'council', {}).roster)
 const core_view = (w, who) => w.core.handle(who.key, 'council', {})
-// Pseudonym of `target` as seen by `viewer`: the only roster keys that are not the viewer are pseudonyms.
-const pseudoFor = (w, viewer, target) => {
-  const ps = Object.keys(core_view(w, viewer).roster).filter(k => k !== viewer.id)
-  const ref = w.sb.storedState(w.core, w.sb.epoch(0))
-  const real = Object.keys(ref.roster).filter(k => k !== viewer.id)
-  return ps[real.indexOf(target.id)]
-}
+// Pseudonym of `target` as seen by `viewer`. Roster order no longer reveals real order (it is sorted by pseudonym), so derive it from the install secret.
+const pseudoFor = (w, viewer, target) => target.id === viewer.id ? target.id : pseudonym(readFileSync(join(w.sb.paths.state, 'compartment.key'), 'utf8').trim(), target.id)
 
 test('basis schema: strict closed enums and bounded numbers, no free text, unknown keys rejected', async () => {
   const w = await world()
@@ -165,7 +162,8 @@ test('pickBasis drops malformed or unauthorized values; migration 6 is idempoten
   assert.equal(pickBasis(BASIS, undefined), undefined)
   assert.deepEqual(pickBasis({priority: 'P9', workload: 'build', extra: 'x'}, BASIS_FIELDS), {workload: 'build'})
   assert.equal(pickBasis({demand_pph: Infinity}, BASIS_FIELDS), undefined)
-  assert.equal(MIGRATIONS.length, 8)
+  assert.equal(MIGRATIONS.length, 9)
   assert.match(MIGRATIONS[7], /worker_exceptions/)
+  assert.match(MIGRATIONS[8], /compute_leases_active_project/)
   assert.match(MIGRATIONS[6], /council_metadata_policy/)
 })
