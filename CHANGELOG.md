@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1 - 2026-12-23
+
+- Fix: the HTTP router accepted only letters in op names, so every op with an underscore (`lease_*`, `work_*`, `compute_*`, `lease_observations`) returned 404 over HTTP and MCP since 0.10.0. Handler-level tests passed, which hid it. A new test calls every registered op over real HTTP.
+
 ## 0.11.0 - 2026-12-23
 
 Schema 3 (lease observations; migration backs up first).
