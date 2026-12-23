@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.14.0 (unreleased)
+## 0.14.0 - 2026-12-23
 
-No schema change (stays 6).
+Schema 8: migration 7 adds `worker_exceptions`; migration 8 scopes active compute-lease uniqueness to (project, job_key). Both back up first. Anonymous project names widen to 12 hex characters, so existing ones change once.
+
 
 - Fleet plan wired into the daemon tick (advisory, deterministic, no model calls, no network). Each tick computes per-worker phases (`available`, `draining`, `offline_expected`, `unknown`), worker alerts and drain plans from the stored worker telemetry and persists them in the daemon state file. A worker inside its stop margin or in scheduled downtime gets a drain plan: leases to checkpoint and the always-on worker to redistribute to. Nothing is stopped or moved. Unknown CPU, memory or disk telemetry is `unknown`, never `available`; scheduled downtime is never an alert.
 - New project-readable op `fleet_plan`: the last tick's plan. Other projects' leases are counted, never named.
@@ -10,7 +11,6 @@ No schema change (stays 6).
 - AuthWatch: explicit validated `restore(saved)` on the breaker replaces the daemon's synthetic lockout-event replay. Persisted `state/authwatch.json` is now versioned (`version: 1`; unversioned legacy files still load if valid). A corrupt, malformed or unknown-version file fails safe to `open` with reason `restore_invalid`; restore never weakens an open breaker, preserves `tripped_at` and never auto-closes. Breaker semantics are otherwise unchanged.
 - New owner-side CLI `mr fleet-run --worker W --root REPO --job KIND`: refuses outside the schedule window or stop margin, on unknown or insufficient worker memory, for unregistered repositories and for classifications that forbid remote dispatch; otherwise runs fleet send then run, parses test counts and records a ledger row. Output is redacted. Not exposed on MCP.
 - New owner-only op `compute_job_record` (never on MCP) that appends one `compute_jobs` ledger row; first caller of `recordJob`.
-Schema 7 (migration adds `worker_exceptions`; backs up first).
 
 - Dated one-time availability exceptions for MrLAN workers. New owner-only op `worker_exception` (`add` / `list` / `remove`; never on MCP): `{worker, start, end, kind: 'available'|'unavailable', reason}`, ISO times with offset, at most 12 h, end must be in the future, expired exceptions ignored and pruned. The permanent schedule (bessie always; precision 08:00-22:00 America/Detroit) is unchanged outside an exception, and precision is never woken overnight without one.
 - `availabilityC` honors exceptions (stop margin included); probing, lease admission, drain planning and dispatch plans use it.
@@ -27,7 +27,7 @@ Schema 7 (migration adds `worker_exceptions`; backs up first).
 - Crash-recovery tests (`tests/crash-*.test.mjs`): SIGKILL of a sandbox daemon mid-write-loop (integrity, atomic result+idempotency, exact replay, stale `discovery.json` recovery); failure injected between and inside migration steps (data intact, pre-migration backup, `install` leaves the manifest untouched); torn `authwatch.json`, `compartment.key`, `discovery.json`, keeper lock/state files, council JSON, daemon state; SQLITE_FULL, read-only database and blocked atomic-write targets; keeper backoff 5→60 s and recovery on an injected clock.
 - Fix: the enrollment keeper's client used whatever endpoint `discovery.json` named, so a torn or tampered file could redirect the project key off-loopback. It now accepts only `http://127.0.0.1:<port>/v1`, as `lib/client.mjs` already did.
 - Concurrency/race suites (`tests/concurrency-*.test.mjs`, real child processes on one shared DB / daemon): work-queue claims, lease capacity and the browser single-holder rule, idempotency keys, council ballots, keeper lock, heartbeat vs reaper. Two defects found and fixed: keeper takeover could crash with EPERM or let two keepers both acquire the lock (takeovers now serialised by a takeover mutex), and an idempotent call racing another process on the same DB could fail with "database is locked" or repeat its effect (the key is now re-checked under the write lock).
-Schema 7 (migration `mrlan_project_scoped_job_key`; self-contained, renumber on integration; backs up first). Compartment-isolation fixes from an independent review.
+Compartment-isolation fixes from an independent review.
 
 - Fix (high): `keepers` leaked a restricted project's repository path to other projects (the username redaction ran before the viewer scrub, so the scrub no longer matched). Non-owner callers now get only pseudonym, alive, registered and kind for hidden projects (no root, pid, last_result), and the viewer scrub runs on raw values before any redaction.
 - Fix (medium): linked-worktree paths (session worktrees) of hidden projects are now scrubbed in every non-owner output.
