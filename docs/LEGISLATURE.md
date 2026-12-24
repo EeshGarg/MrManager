@@ -57,7 +57,7 @@ An AI session is live when its effective last-seen is within 300 s (`LIMITS.sess
 Commands for a project session (exact):
 
 ```
-mr beat --ttl 900            # at the start of work and every few minutes of real work; hourly jobs: --ttl 3600
+mr beat --ttl 900            # at the start of work and every few minutes of real work; declare only time you are genuinely working
 mr legislature_agenda        # then legislature_ack / legislature_ballot with rep_session = the id printed by mr beat
 ```
 

@@ -1,0 +1,64 @@
+# Org propagation and drift reconciliation
+
+Every eligible project under the projects root inherits the organization's requirements, and drift is detected every hour.
+Implementation: `lib/orgprop.mjs`. Distribution manifest: `org/manifest.json` with `org/templates/*`. The doctrine version
+(`doctrine_version`, semver) is bumped whenever a requirement or template changes; reconcile then reports every project as
+outdated until it is repaired.
+
+## Commands
+
+| Command | Meaning |
+|---|---|
+| `mr org-reconcile` | Dry run (owner only). Per project and requirement: `ok`, `missing`, `outdated` or `blocked`, with the reason. |
+| `mr org-reconcile --apply` | Safe repairs only. Never commits, never deletes, never touches a file with uncommitted git changes. |
+| `mr org-reconcile --project <dir>` | Limit `--apply` to one project directory. |
+| `mr reconcile-ack --version X.Y.Z` | A live AI session of a project records that it read and adopted that exact doctrine version. |
+
+Ops: `org_reconcile` (owner, never on MCP) and `org_reconcile_ack` (project). The older `reconcile` op is the read-only dashboard
+and is unchanged.
+
+## Eligibility
+
+Directories directly under the projects root (`reconcile.projects_root`, default the first `approval.auto_approve_under`) except
+names ending in ` data`, `reports`, `rapid fire`, names starting with `.` or `_`, and `reconcile.exclude` (globs with `*`).
+A repository nested one level (`X/X/.git`) is resolved to the inner repository; the session start folder `X` also gets the
+CLAUDE.md block.
+
+Classified projects (`reconcile.classified` plus the `strict` classification tier; id/directory-name prefix or glob) are never
+read and never written. They appear only as `classified: self-managed`. Names exist only in the owner's config.
+
+## Requirements (doctrine 1.0.0)
+
+| id | check | safe repair |
+|---|---|---|
+| `registered` | a registered project has this root | none (created by the first session) |
+| `legislature_seat` | approved and a member of a pool | none |
+| `reports_dir` | `reports/` | create |
+| `reporting_md` | `reports/REPORTING.md` (filename format, Done/Tests/Blockers/Next) | create or update only if it carries the managed marker; a project-owned file is never overwritten |
+| `competitors_dir` | `competitors/` | create |
+| `testdeps` | `.mrm/testdeps.json` valid (`mrm-testdeps/1`, docs/TESTDEPS.md) | scaffold a stub only if absent; an invalid existing file is `blocked` and left alone |
+| `org_directives` | `<!-- mrmanager:org-directives v=X -->` block in CLAUDE.md | create the file with only the block, append the block, or rewrite only the text between the markers |
+| `org_directives_parent` | same, in the session start folder of a nested layout | same |
+| `mcp_server` | `.mcp.json` defines `mrmanager` and project settings enable it | none: report only; settings are never edited |
+
+Unbalanced/duplicate markers or a block newer than this MrManager are `blocked`, never rewritten.
+
+## Three levels, kept apart
+
+1. **distributed**: every repairable requirement is `ok`.
+2. **acknowledged**: distributed and a live session ran `reconcile-ack` for the current version (an ack for an older version does not count).
+3. **verified by behavior**: acknowledged, plus a valid hourly report within `reconcile.report_max_age_s` (default 3 h from its start, i.e. the
+   previous hour's report is still current) and legislature participation within the last `reconcile.ack_sessions` sessions (default 8).
+   Report layouts accepted: `reports/<date>T<HH>Z.md`, `reports/<date>T<HHMM>Z.md`, `reports/<date>/<HHMM>Z.md`; all four headings are required.
+   Legislature participation is an `ack` or a ballot record; `via_ack` says whether an ack was among them. Lease use within 24 h is reported, never required.
+
+## Daemon
+
+Once an hour the daemon runs the dry run and adds counts (never names) to the hourly self-evaluation. It applies repairs only when
+`reconcile.autoApply` is `true` (default `false`). Config keys: `reconcile.projects_root`, `exclude`, `classified`, `autoApply`,
+`ack_sessions`, `report_max_age_s`.
+
+## Safety summary
+
+Writes only inside the project (symlinks refused), only managed content, create-or-update only. Inside a git working tree an
+existing target file must have no uncommitted changes (status unreadable counts as dirty). No commit, no delete, no settings edits.
