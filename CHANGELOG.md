@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.16.7 - 2026-12-23
+
+- Fix (single instance): before taking a fallback port the daemon probes its configured port and the next nine ports for a running MrManager daemon. A daemon of a different install there (another state directory, such as a parallel test sandbox on a neighbouring port) counted as a second instance, so the fallback daemon exited. `version` now reports `instance`, an opaque 12-hex hash of the state directory, and the probe only counts a daemon whose instance matches. A daemon that reports no instance (older versions) still counts, so the check stays fail-closed. This was the cause of the intermittent `blocked configured port` failure on the worker.
+- New owner CLI `mr local-run [--kind K] [--root DIR] [--label L] [--json] -- <program> [args...]`: runs a program here without a shell, inherits its output, exits with its code, refuses to start above the coordinator memory limit (70%, or 90% when every worker is verified full) and records one ledger row (worker alias `local`, wall time, exit status; peak memory is reported as not measured). New owner-only ops `local_run_gate` and `local_job_record` (never on MCP). `exec_telemetry` now reports real `local` counts; local rows are excluded from remote counts, duration estimates, `jobStats` and compute utilization, and `local` is a reserved worker alias. See docs/MRLAN.md.
+
 ## 0.16.6 - 2026-12-23
 
 - Fix (exec telemetry): a job record without a `wall_s`, `peak_cpu_pct`, `peak_mem_mib` or `dispatch_latency_s` figure (such as an older result file) made `exec_telemetry` throw a `TypeError`. A missing figure now counts as unmeasured.
