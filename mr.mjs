@@ -5,11 +5,11 @@ import {resolvePaths, VERSION, PROTOCOL} from './lib/paths.mjs'
 import {OPS, mcpTools} from './lib/ops.mjs'
 import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping} from './lib/client.mjs'
 import {loadConfig, discovery} from './lib/config.mjs'
-import {localRunSplit} from './lib/argsplit.mjs'
+import {localRunSplit, leaseRunSplit} from './lib/argsplit.mjs'
 import {burnLine} from './lib/burnrate.mjs'
 
 const argv0 = process.argv.slice(2)
-const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : -1
+const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : argv0[0] === 'lease-run' ? leaseRunSplit(argv0) : -1
 const childArgv = dd < 0 ? null : argv0.slice(dd + 1)
 const argv = dd < 0 ? argv0 : argv0.slice(0, dd + (argv0[dd] === '--' ? 0 : 1))
 const pos = [], flags = {}
@@ -34,7 +34,10 @@ async function epoch() { return flags.epoch ? int(flags.epoch, 'epoch') : (await
 const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr status | health | usage | refresh | version | capabilities | diagnostics
   mr register [--root .] [--provider claude|codex] [--session ID]
-  mr heartbeat --session ID          mr deregister --session ID
+  mr heartbeat --session ID [--ttl S]          mr deregister --session ID
+  mr beat [--session ID] [--ttl 600] [--provider claude|codex]   (one cheap call: registers the session if needed and renews its liveness; run it during real work)
+  mr lease-run [--session ID] [--priority 3] [--purpose P] [--mem-mib N] [--cpu-pct N] [--disk-mib N] [--io low|med|high] [--ttl 120] [--wait 60] [--json] -- <program> [args...]
+      (takes an advisory lease, runs the program, renews while it runs, releases, exits with its code; refuses if the lease is denied)
   mr allocation | council [--pool claude|codex]
   mr statement --task T --remaining R --requested N --minimum N --deadline D --justification J
   mr propose --shares a=40,b=60 --reason "..."     mr vote <project|abstain>
@@ -194,7 +197,35 @@ async function main() {
       ...(flags.active ? {active: roles(flags.active)} : {}), ...(flags.queue ? {queue: roles(flags.queue)} : {})}))
   }
   if (cmd === 'refresh') return print(await op('refresh', flags.pool ? {pool: flags.pool} : {}))
-  if (['heartbeat', 'deregister'].includes(cmd)) return print(await op(cmd, {session: flags.session ?? rest[0]}))
+  if (cmd === 'heartbeat') return print(await op(cmd, {session: flags.session ?? rest[0], ...(flags.ttl ? {ttl_s: int(flags.ttl, 'ttl')} : {})}))
+  if (cmd === 'deregister') return print(await op(cmd, {session: flags.session ?? rest[0]}))
+  if (cmd === 'beat' || cmd === 'lease-run') {
+    const B = await import('./lib/leaserun.mjs'), {createHash} = await import('node:crypto')
+    const provider = flags.provider ?? 'claude'
+    // Stable per worktree so repeated beats renew one session instead of creating many.
+    const session = String(flags.session ?? process.env.MRM_REP_SESSION ?? cli-+provider+-+createHash('sha256').update(root).digest('hex').slice(0, 12))
+    const heartbeat = (s, ttl_s) => op('heartbeat', {session: s, ttl_s})
+    const register = s => registerHere(paths, {root, provider, session: s, client: 'cli'})
+    if (cmd === 'beat') {
+      const r = await B.beat({session, ttl_s: flags.ttl ? int(flags.ttl, 'ttl') : B.BEAT_DEFAULT_TTL_S, heartbeat, register})
+      print(r); process.exitCode = r.ok ? 0 : 3
+      return
+    }
+    if (!childArgv?.length) { console.error('usage: mr lease-run [--session ID] [--priority N] [--purpose P] [--mem-mib N] [--cpu-pct N] [--ttl S] [--wait S] [--json] -- <program> [args...]'); process.exitCode = 2; return }
+    const b = await B.beat({session, ttl_s: 120, heartbeat, register})   // registers this session first when it is new
+    if (!b.ok) { console.error('mr lease-run: refused (' + b.refused + ')'); process.exitCode = 3; return }
+    const numFlag = (k, d) => flags[k] === undefined ? d : int(flags[k], k)
+    const r = await B.leaseRun({program: childArgv[0], args: childArgv.slice(1), root: flags.root === undefined ? '.' : String(flags.root), session, priority: numFlag('priority', 3),
+      purpose: flags.purpose === undefined ? undefined : String(flags.purpose), cpu_pct: numFlag('cpu-pct', 0), mem_mib: numFlag('mem-mib', 0), disk_mib: numFlag('disk-mib', 0),
+      io: flags.io === undefined ? 'low' : String(flags.io), ttl_s: numFlag('ttl', 120), wait_s: numFlag('wait', 60), callOp: op,
+      timers: {every: (ms, fn) => { const h = setInterval(fn, ms); return () => clearInterval(h) }, sleep: ms => new Promise(r => setTimeout(r, ms))}, log: m => console.error('mr lease-run: ' + m)})
+    const {exit, ...summary} = r
+    if (flags.json) print(summary)
+    else if (r.refused) console.error('mr lease-run: refused (' + r.refused + ')' + (r.reasons?.length ? ': ' + r.reasons.join(',') : r.detail ? ': ' + r.detail : ''))
+    else console.error('mr lease-run: exit ' + r.exit_status + ', ' + r.wall_s + ' s, lease ' + r.lease_id + ' ' + (r.released ? 'released' : 'NOT released (it will expire)') + ', ' + r.renewals + ' renewals')
+    process.exitCode = exit
+    return
+  }
   if (cmd === 'statement') {
     const a = {epoch: await epoch()}
     for (const k of ['task', 'remaining', 'requested', 'minimum', 'deadline', 'utilization', 'dependencies', 'justification']) if (flags[k] !== undefined) a[k] = String(flags[k])
