@@ -122,3 +122,22 @@ Fixed:
 
 Open:
 - Legislative hash chain tail truncation: deleting the newest records (triggers dropped and recreated by someone with DB file access) leaves a valid shorter chain and `legislature_verify` reports ok. There is no head anchor outside the table. A fix needs an externally stored head (for example the audit log or a signed file); `tests/adversarial-chain-clock.test.mjs` carries the failing assertion as `todo`.
+
+## Intermittent failure: "two concurrent upgrades" on Linux CI (run 51556728739, ubuntu-24.04 x64)
+
+Test: `tests/install-edge-concurrent.test.mjs`. Both racing `mr upgrade` processes exited non-zero (passed on arm64, on a later x64 run, and on Windows).
+
+### Cause (fix landed; the exact errno was not captured, so this is inferred from the code)
+`install()` had no cross-process lock. `copyVersion()` does `rmSync(versions/<v>)` then rebuilds it, and `pointCurrent()` removes and recreates `current`.
+Two processes interleave: one deletes the folder the other is copying into (ENOENT/ENOTEMPTY), or both race on the `current` symlink (EEXIST, then the
+copy fallback fails with a same-path copy error). Windows is slower at deletes and happened to serialise; Linux has no such delay, so the window is hit there.
+
+### Why stderr was empty
+`mr.mjs` reported failures only as JSON on **stdout** (`{ok:false,error:{...}}`) and exited 1. The test showed only stderr, so the reason was lost.
+`main().catch` now also writes `mr: <code>: <message>` to stderr.
+
+### Fix
+`lib/installlock.mjs`: an exclusive-create lock (`state/install.lock`, holder pid) that install, upgrade, repair, rollback and uninstall take; waiters poll
+up to 60 s, dead or 10-minute-old holders are taken over, and a timeout fails with `E_INSTALL_BUSY` and the holder's pid. Tests: `tests/install-lock.test.mjs`
+(pure decision table, in-process race, stale takeover, timeout reason). The concurrent test is unchanged. Residual: two processes stealing the same stale lock at
+the same instant can still both proceed (very narrow; only after a crashed holder). Linux CI confirmation is pending.
