@@ -6,6 +6,7 @@ import {OPS, mcpTools} from './lib/ops.mjs'
 import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping} from './lib/client.mjs'
 import {loadConfig, discovery} from './lib/config.mjs'
 import {localRunSplit} from './lib/argsplit.mjs'
+import {burnLine} from './lib/burnrate.mjs'
 
 const argv0 = process.argv.slice(2)
 const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : -1
@@ -180,6 +181,12 @@ async function main() {
   if (cmd === 'register') return print(await registerHere(paths, {root, provider: flags.provider ?? 'claude', session: flags.session, client: 'cli'}))
   const simple = ['version', 'capabilities', 'health', 'status', 'usage', 'allocation', 'council', 'economics', 'knowledge', 'checkpoints', 'diagnostics', 'projects', 'classification_tiers', 'shutdown', 'hardware']
   if (cmd === 'channel') return print(await op('channel', {...(flags.limit ? {limit: int(flags.limit, 'limit')} : {}), ...(flags.addressed ? {addressed_only: true} : {})}))
+  if (cmd === 'usage' && !rest[0]) {
+    const r = await op('usage'); print(r)
+    // short human summary on stderr so stdout stays machine-readable JSON; estimates only
+    for (const [pool, p] of Object.entries(r?.pools ?? {})) for (const [win, f] of Object.entries(p?.forecast ?? {})) console.error('forecast ' + pool + ' ' + burnLine(win, f))
+    return
+  }
   if (simple.includes(cmd) && !rest[0]) return print(await op(cmd))
   if (cmd === 'staffing') {
     const roles = v => Object.fromEntries(String(v).split(',').map(x => { const [k, n] = x.split('='); return [k.trim(), int(n, k)] }))
