@@ -45,7 +45,10 @@ jobs:
             test "$(secret-tool lookup service mrmanager-probe name t)" = x
             secret-tool clear service mrmanager-probe name t
             node mr.mjs install --no-start --no-autostart
-            node mr.mjs verify
+            node mr.mjs daemon start
+            rc=0; node mr.mjs verify || rc=$?
+            node mr.mjs daemon stop || true
+            test "$rc" = 0
             ls "$HOME/.local/bin" "$HOME/.config/mrmanager/credentials"
             if grep -rq "\"value\"" "$HOME/.config/mrmanager/credentials"; then echo "plaintext secret found"; exit 1; fi
           '
