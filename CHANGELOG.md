@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fix (legislature): the hash chain now has an external head anchor (<data>/legislature-head.json, written atomically after commits). legislature_verify fails if the newest records were deleted, the chain was rewritten behind the anchor, or the anchor file is corrupt. Deleting the anchor file itself is still not detected (it is re-created); an anchor on separate storage is future work.
+- Fix (SQLite): a write lock held by another process past usy_timeout surfaced as an uncoded `database is locked` error; it is now a retryable `E_UNAVAILABLE` (HTTP 503).
+- Fix (compartments): the pseudonym secret file is written atomically (tmp + rename), so a crash cannot leave a truncated secret that rotates every pseudonym.
+- Tests: `tests/adversarial-locks-state.test.mjs`; the tail-truncation test is no longer a `todo`.
+
 ## 0.16.9 - 2026-12-24
 
 - New (doctrine): `AI_OPS.md` and corporation-wide rules in AGENTS.md, CLAUDE.md and DevOps.md. Optional `reports.dir` (absolute path, off by default) also writes the hourly self-evaluation report there.

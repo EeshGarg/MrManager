@@ -121,7 +121,7 @@ Fixed:
 - `parseSession` accepted non-canonical session ids that Date normalizes (`...T24:00Z/major`, `2026-02-31T...`). A proposal filed under such a target was recorded under a session id that never opens, so it was never seated and never lapsed. Such ids are now rejected. (`lib/legislature.mjs`)
 
 Open:
-- Legislative hash chain tail truncation: deleting the newest records (triggers dropped and recreated by someone with DB file access) leaves a valid shorter chain and `legislature_verify` reports ok. There is no head anchor outside the table. A fix needs an externally stored head (for example the audit log or a signed file); `tests/adversarial-chain-clock.test.mjs` carries the failing assertion as `todo`.
+- Legislative hash chain tail truncation is detected through a head anchor file (<data>/legislature-head.json). Someone with write access to both the database and the data folder can still delete the anchor file and the tail together; keep an off-box copy of the anchor if that matters.
 
 ## Intermittent failure: "two concurrent upgrades" on Linux CI (run 51556728739, ubuntu-24.04 x64)
 
