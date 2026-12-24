@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New owner CLI `mr local-run [--kind K] [--root DIR] [--label L] [--json] -- <program> [args...]`: runs a program here without a shell, inherits its output, exits with its code, refuses to start above the coordinator memory limit (70%, or 90% when every worker is verified full) and records one ledger row (worker alias `local`, wall time, exit status; peak memory is reported as not measured). New owner-only ops `local_run_gate` and `local_job_record` (never on MCP). `exec_telemetry` now reports real `local` counts; local rows are excluded from remote counts, duration estimates, `jobStats` and compute utilization, and `local` is a reserved worker alias. See docs/MRLAN.md.
+
 ## 0.16.6 - 2026-12-23
 
 - Fix (exec telemetry): a job record without a `wall_s`, `peak_cpu_pct`, `peak_mem_mib` or `dispatch_latency_s` figure (such as an older result file) made `exec_telemetry` throw a `TypeError`. A missing figure now counts as unmeasured.
