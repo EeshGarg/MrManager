@@ -49,6 +49,14 @@ Rollback: `mr rollback` restores the previous installed version. Every schema mi
 - `mr verify`, `mr health` and `mr reconcile` check the installation and the database.
 - The daily briefing runs at 08:00 America/Detroit and goes to the channel.
 
+## Reports and archives
+
+- The hourly self-evaluation goes to the channel when `channel.dir` is set. Set `reports.dir` (absolute path, off by
+  default) to also write it as `hourly-utilization-self-evaluation-<UTC>.md` in a reports directory.
+- Session hourly reports follow AI_OPS.md. Archive to GitHub only after verifying the archive restores; private
+  material only to private repositories.
+- Benchmarks and Linux verification: record command, inputs and results; Linux is "verified" only after a real run.
+
 ## Storage
 
 Audits are read-only. Delete or compress only regenerable outputs, and only after confirming they regenerate from

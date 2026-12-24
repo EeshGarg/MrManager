@@ -1,0 +1,71 @@
+# Native Linux verification (docs/LINUX.md, "Verifying on a real Linux host").
+# Runs on GitHub-hosted Linux runners so no coordinator RAM is used.
+name: linux
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      # The repository uses SHA-256 object IDs, which actions/checkout cannot fetch; clone by hand (public repo, no token).
+      - name: Checkout (sha256)
+        run: |
+          git init -q --object-format=sha256 .
+          git fetch -q --depth 1 "https://github.com/${GITHUB_REPOSITORY}.git" "$GITHUB_SHA"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Host facts
+        run: node --version && uname -m && grep -E 'MemTotal|MemAvailable' /proc/meminfo
+      - name: 1. Linux-specific tests
+        run: node --disable-warning=ExperimentalWarning --test tests/linux-native.test.mjs tests/hardware.test.mjs
+      - name: 2. Full suite
+        run: npm test
+      - name: Install credential store
+        run: sudo apt-get update -q && sudo apt-get install -y -q libsecret-tools gnome-keyring dbus-x11
+      - name: 3+4. Real secret-tool round trip and install into a throwaway HOME
+        run: |
+          export HOME=$(mktemp -d)
+          unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME   # runners set these; keep everything inside the throwaway HOME
+          dbus-run-session -- sh -ec '
+            # A throwaway CI keyring: a non-empty password makes the daemon create and unlock the login collection.
+            printf ci-throwaway | gnome-keyring-daemon --unlock --replace >/dev/null
+            sleep 1
+            printf x | secret-tool store --label=probe service mrmanager-probe name t
+            test "$(secret-tool lookup service mrmanager-probe name t)" = x
+            secret-tool clear service mrmanager-probe name t
+            node mr.mjs install --no-start --no-autostart
+            node mr.mjs daemon start
+            rc=0; node mr.mjs verify || rc=$?
+            node mr.mjs daemon stop || true
+            test "$rc" = 0
+            ls "$HOME/.local/bin"
+          '
+          # Record checks run outside the single-quoted session script, so their own quoting is intact.
+          creds=$(find "$HOME" -type f -path '*credentials*' -name '*.secret')
+          echo "credential records:"; echo "$creds"
+          test -n "$creds" || { echo "no credential records written"; exit 1; }
+          for f in $creds; do
+            grep -q '"backend":"secret-tool"' "$f" || { echo "not stored in secret-tool: $f"; exit 1; }
+            if grep -q '"value"' "$f"; then echo "plaintext secret found: $f"; exit 1; fi
+          done
+          echo "all credential records point at secret-tool; none holds a secret"
+      - name: 5. Refusal path (no Secret Service session) never writes plaintext
+        run: |
+          H=$(mktemp -d)
+          if env -i HOME="$H" PATH=/usr/bin:/bin:$(dirname "$(command -v node)") node mr.mjs install --no-start --no-autostart; then
+            echo "install succeeded without a credential store"; exit 1
+          fi
+          if find "$H" -type f -path '*credentials*' -exec grep -l '"value"' {} + 2>/dev/null | grep -q .; then echo "plaintext secret found"; exit 1; fi
+          echo "refused as expected, no plaintext"

@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.16.9 - 2026-12-24
+
+- New (doctrine): `AI_OPS.md` and corporation-wide rules in AGENTS.md, CLAUDE.md and DevOps.md. Optional `reports.dir` (absolute path, off by default) also writes the hourly self-evaluation report there.
+- New (CI): `.github/workflows/linux.yml` verifies native Linux on x86_64 and ARM64 runners on every push.
+- New (docs): `docs/DISPATCH-ACCEPTANCE.md`, proposed acceptance gates for automatic remote dispatch (activation remains the owner's decision).
+- Fix (install): `install`, `uninstall`, `rollback` and `repair` take a cross-process lock (`state/install.lock`, `E_INSTALL_BUSY` on timeout). Two concurrent upgrades could delete each other's version folder on Linux. CLI errors are now also printed to stderr.
+- Fix (POSIX shim): the node path is single-quoted, so `$`, backticks, quotes and backslashes in the path no longer break the shim.
+- Fix (MCP): a JSON line that is not an object (`null`, a number) crashed the server; it now answers -32600 and stays up. Batch requests get -32600 instead of silence.
+- Fix (legislature): non-canonical session ids such as `T24:00Z` or `02-31` are refused instead of filing proposals under a slot that never opens.
+- Known gap: deleting the newest legislative records with direct database access is not detected (no external chain-head anchor). Tracked in docs/KNOWN-ISSUES.md.
+- New (Linux, verified on GitHub-hosted Ubuntu 24.04 x86_64 and ARM64, see docs/LINUX.md): XDG base directories, `/proc/meminfo` and sysfs probes, a POSIX install (`~/.local/bin` shim, generated systemd user units that are never enabled) and `secret-tool` credential storage. With no credential store, secret writes are refused with `E_NO_CREDENTIAL_STORE`; the plaintext `file` backend is now sandbox-only on every platform (it was reachable on non-Windows hosts before). Windows behaviour is unchanged.
+- New (representative): `tools/representative.mjs` and `lib/representative.mjs`, a deterministic no-model helper that files a measured no-business `legislature_ack` for this repository when a live non-keeper AI session supplies its id. It never ballots, registers sessions or acts for another project; without a session it records the unmet obligation (see docs/LEGISLATURE.md section 12).
 
 ## 0.16.8 - 2026-12-23
 
