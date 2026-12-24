@@ -111,3 +111,33 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
   designed safe path (it never allows two holders). `tests/concurrency-keeper.test.mjs` failed twice on a loaded worker
   because it assumed an immediate dead-pid takeover; it now detects reuse, asserts the designed `running` answer for that
   round, and still requires four genuine dead-pid takeovers.
+
+## Adversarial round 1 (test/adversarial-round1)
+
+Tests: `tests/adversarial-http-mcp.test.mjs`, `tests/adversarial-op-fuzz.test.mjs`, `tests/adversarial-chain-clock.test.mjs`.
+
+Fixed:
+- MCP server crashed on any valid JSON that is not an object (`null`, a number, a string). It now answers `-32600`; batch arrays get `-32600` "batch requests are not supported" instead of being dropped silently. (`lib/mcp.mjs`)
+- `parseSession` accepted non-canonical session ids that Date normalizes (`...T24:00Z/major`, `2026-02-31T...`). A proposal filed under such a target was recorded under a session id that never opens, so it was never seated and never lapsed. Such ids are now rejected. (`lib/legislature.mjs`)
+
+Open:
+- Legislative hash chain tail truncation: deleting the newest records (triggers dropped and recreated by someone with DB file access) leaves a valid shorter chain and `legislature_verify` reports ok. There is no head anchor outside the table. A fix needs an externally stored head (for example the audit log or a signed file); `tests/adversarial-chain-clock.test.mjs` carries the failing assertion as `todo`.
+
+## Intermittent failure: "two concurrent upgrades" on Linux CI (run 51556728739, ubuntu-24.04 x64)
+
+Test: `tests/install-edge-concurrent.test.mjs`. Both racing `mr upgrade` processes exited non-zero (passed on arm64, on a later x64 run, and on Windows).
+
+### Cause (fix landed; the exact errno was not captured, so this is inferred from the code)
+`install()` had no cross-process lock. `copyVersion()` does `rmSync(versions/<v>)` then rebuilds it, and `pointCurrent()` removes and recreates `current`.
+Two processes interleave: one deletes the folder the other is copying into (ENOENT/ENOTEMPTY), or both race on the `current` symlink (EEXIST, then the
+copy fallback fails with a same-path copy error). Windows is slower at deletes and happened to serialise; Linux has no such delay, so the window is hit there.
+
+### Why stderr was empty
+`mr.mjs` reported failures only as JSON on **stdout** (`{ok:false,error:{...}}`) and exited 1. The test showed only stderr, so the reason was lost.
+`main().catch` now also writes `mr: <code>: <message>` to stderr.
+
+### Fix
+`lib/installlock.mjs`: an exclusive-create lock (`state/install.lock`, holder pid) that install, upgrade, repair, rollback and uninstall take; waiters poll
+up to 60 s, dead or 10-minute-old holders are taken over, and a timeout fails with `E_INSTALL_BUSY` and the holder's pid. Tests: `tests/install-lock.test.mjs`
+(pure decision table, in-process race, stale takeover, timeout reason). The concurrent test is unchanged. Residual: two processes stealing the same stale lock at
+the same instant can still both proceed (very narrow; only after a crashed holder). Linux CI confirmation is pending.

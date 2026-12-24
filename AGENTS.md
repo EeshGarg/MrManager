@@ -217,3 +217,12 @@ Three tracks, each with its own branch namespace:
   (this file, DevOps.md). The verbatim U.S. text is in `docs/constitution/US-CONSTITUTION.md`; never edit it except
   to re-retrieve it from the National Archives.
 - Never change a threshold, the cadence or the immutable list without an owner-approved amendment.
+
+## 14. Corporation-wide doctrine (owner-issued 2026-12-24)
+
+- The standing doctrine is operationalized in [AI_OPS.md](AI_OPS.md): hourly reports, required legislative
+  participation (acknowledge every session, vote on every open proposal, file proposals only for real needs), the
+  adversarial tester and efficiency engineer roles, isolated-branch architecture trials with reproducible benchmarks,
+  verified archival, native Linux verification, and safe MCP/API accessibility.
+- Feature expansions under the doctrine are authorized. Every rule in section 2, section 12 and the release gates still
+  applies. Private material is archived only to private repositories, and `competitors/` stays outside public repositories.
