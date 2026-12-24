@@ -111,3 +111,14 @@ Method: 40 bounded CPU busy-loop node processes (24-core host, >4 GB RAM kept fr
   designed safe path (it never allows two holders). `tests/concurrency-keeper.test.mjs` failed twice on a loaded worker
   because it assumed an immediate dead-pid takeover; it now detects reuse, asserts the designed `running` answer for that
   round, and still requires four genuine dead-pid takeovers.
+
+## Adversarial round 1 (test/adversarial-round1)
+
+Tests: `tests/adversarial-http-mcp.test.mjs`, `tests/adversarial-op-fuzz.test.mjs`, `tests/adversarial-chain-clock.test.mjs`.
+
+Fixed:
+- MCP server crashed on any valid JSON that is not an object (`null`, a number, a string). It now answers `-32600`; batch arrays get `-32600` "batch requests are not supported" instead of being dropped silently. (`lib/mcp.mjs`)
+- `parseSession` accepted non-canonical session ids that Date normalizes (`...T24:00Z/major`, `2026-02-31T...`). A proposal filed under such a target was recorded under a session id that never opens, so it was never seated and never lapsed. Such ids are now rejected. (`lib/legislature.mjs`)
+
+Open:
+- Legislative hash chain tail truncation: deleting the newest records (triggers dropped and recreated by someone with DB file access) leaves a valid shorter chain and `legislature_verify` reports ok. There is no head anchor outside the table. A fix needs an externally stored head (for example the audit log or a signed file); `tests/adversarial-chain-clock.test.mjs` carries the failing assertion as `todo`.
