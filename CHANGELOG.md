@@ -3,6 +3,10 @@
 ## Unreleased
 
 - New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.
+- Fix (legislature): the hash chain now has an external head anchor (<data>/legislature-head.json, written atomically after commits). legislature_verify fails if the newest records were deleted, the chain was rewritten behind the anchor, or the anchor file is corrupt. Deleting the anchor file itself is still not detected (it is re-created); an anchor on separate storage is future work.
+- Fix (SQLite): a write lock held by another process past `busy_timeout` surfaced as an uncoded `database is locked` error; it is now a retryable `E_UNAVAILABLE` (HTTP 503).
+- Fix (compartments): the pseudonym secret file is written atomically (tmp + rename), so a crash cannot leave a truncated secret that rotates every pseudonym.
+- Tests: `tests/adversarial-locks-state.test.mjs`; the tail-truncation test is no longer a `todo`.
 
 ## 0.16.9 - 2026-12-24
 
