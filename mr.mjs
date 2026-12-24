@@ -67,8 +67,15 @@ async function keeperCommand(sub) {
   const id = discoverProject(root)
   if (sub === 'autostart') {
     const entry = K.autostartEntry(id.root, {app: paths.current, node: `"${process.execPath}"`})
-    if (!flags.apply) return print({...entry, applied: false, note: 'dry run: add --apply to write this HKCU Run entry'})
-    if (process.platform !== 'win32') return print({...entry, applied: false, note: 'autostart entries are written on Windows only'})
+    if (!flags.apply && process.platform !== 'linux') return print({...entry, applied: false, note: 'dry run: add --apply to write this HKCU Run entry'})
+    if (process.platform === 'linux') {
+      const [P, X, {homedir}] = await Promise.all([import('./lib/posixinstall.mjs'), import('./lib/xdg.mjs'), import('node:os')])
+      const unit = P.keeperUnitName(id.root), dir = X.posixLayout({env: process.env, home: homedir(), platform: 'linux'}).systemdUser
+      const text = P.keeperUnit({node: process.execPath, entry: join(paths.current, 'mr.mjs'), root: id.root})
+      if (!flags.apply) return print({unit, dir, text, applied: false, note: 'dry run: add --apply to write this systemd --user unit (it is never enabled for you)'})
+      return print({unit, applied: true, file: P.writeUnit(dir, unit, text), note: `unit written, NOT enabled: run systemctl --user enable --now ${unit}`})
+    }
+    if (process.platform !== 'win32') return print({...entry, applied: false, note: 'autostart entries are written on Windows and Linux only'})
     const {execFileSync} = await import('node:child_process')
     const query = () => { try { return execFileSync('reg.exe', ['query', entry.key, '/v', entry.name], {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).match(/REG_SZ\s+(.*)/)?.[1]?.trim() ?? null } catch { return null } }
     if (query() === entry.command) return print({...entry, applied: false, unchanged: true})

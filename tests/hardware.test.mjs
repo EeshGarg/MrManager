@@ -147,9 +147,9 @@ test('never throws: synchronous run failure, cpu read failure, memory read failu
   assert.match(ms.errors[0], /sample failed/)
 })
 
-test('non-Windows never runs the probe and reports unknown power', () => {
+test('platforms without a power probe (not Windows, not Linux) never run it and report unknown power', () => {
   let runs = 0
-  const h = hardwareSampler(opts(fakeOs(), () => { runs++; return '' }, {platform: 'linux'}))
+  const h = hardwareSampler(opts(fakeOs(), () => { runs++; return '' }, {platform: 'darwin'}))
   const s = h.sample(0)
   assert.equal(runs, 0)
   assert.equal(s.on_battery, null)
