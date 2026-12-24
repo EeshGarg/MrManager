@@ -1,0 +1,52 @@
+# Native Linux verification (docs/LINUX.md, "Verifying on a real Linux host").
+# Runs on GitHub-hosted Linux runners so no coordinator RAM is used.
+name: linux
+on:
+  push:
+    branches: [main, 'release/**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Host facts
+        run: node --version && uname -m && grep -E 'MemTotal|MemAvailable' /proc/meminfo
+      - name: 1. Linux-specific tests
+        run: node --disable-warning=ExperimentalWarning --test tests/linux-native.test.mjs tests/hardware.test.mjs
+      - name: 2. Full suite
+        run: npm test
+      - name: Install credential store
+        run: sudo apt-get update -q && sudo apt-get install -y -q libsecret-tools gnome-keyring dbus-x11
+      - name: 3+4. Real secret-tool round trip and install into a throwaway HOME
+        run: |
+          export HOME=$(mktemp -d)
+          dbus-run-session -- sh -ec '
+            printf "" | gnome-keyring-daemon --unlock --components=secrets >/dev/null
+            printf x | secret-tool store --label=probe service mrmanager-probe name t
+            test "$(secret-tool lookup service mrmanager-probe name t)" = x
+            secret-tool clear service mrmanager-probe name t
+            node mr.mjs install --no-start --no-autostart
+            node mr.mjs verify
+            ls "$HOME/.local/bin" "$HOME/.config/mrmanager/credentials"
+            if grep -rq "\"value\"" "$HOME/.config/mrmanager/credentials"; then echo "plaintext secret found"; exit 1; fi
+          '
+      - name: 5. Refusal path (no Secret Service session) never writes plaintext
+        run: |
+          H=$(mktemp -d)
+          if env -i HOME="$H" PATH=/usr/bin:/bin:$(dirname "$(command -v node)") node mr.mjs install --no-start --no-autostart; then
+            echo "install succeeded without a credential store"; exit 1
+          fi
+          if grep -rqs "\"value\"" "$H/.config/mrmanager/credentials"; then echo "plaintext secret found"; exit 1; fi
+          echo "refused as expected, no plaintext"
