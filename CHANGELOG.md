@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- New (Linux, verification pending, see docs/LINUX.md): XDG base directories, `/proc/meminfo` and sysfs probes, a POSIX install (`~/.local/bin` shim, generated systemd user units that are never enabled) and `secret-tool` credential storage. With no credential store, secret writes are refused with `E_NO_CREDENTIAL_STORE`; the plaintext `file` backend is now sandbox-only on every platform (it was reachable on non-Windows hosts before). Windows behaviour is unchanged.
+
 ## 0.16.8 - 2026-12-23
 
 - Fix (`mr local-run`): PowerShell drops a bare `--` before it reaches `mr.cmd`, so `mr local-run --kind smoke -- node ...` from PowerShell failed with a usage error (seen on the 0.16.7 install). The child command now also starts at the first token that is not one of local-run's own flags (`--kind`, `--root`, `--label`, `--json`). A `--` counts as the separator only directly after those flags, so a `--` in the child's own arguments is passed through. The parser lives in `lib/argsplit.mjs`, tested in `tests/local-run-args.test.mjs`.
