@@ -141,8 +141,13 @@ test('exec telemetry: newest result dirs win over alphabetical order; worker ali
     const r = readResultsDir(dir, {fromS: 0})
     assert.equal(r.available, true)
     assert.ok(r.entries.some(e => e.snap === '000000000000'), 'the newest result survives the directory cap')
-    const agg = aggregate({jobs: [{worker: 'constructor', job_kind: 'test', verified: true, exit: 0, state: 'done', peak_mem_mib: {value: null, measured: false}, dispatch_latency_s: {value: null, measured: false}, finished_s: 10}], window: {from_s: 0, to_s: 100}})
+    const agg = aggregate({jobs: [{worker: 'constructor', job_kind: 'test', verified: true, exit: 0, state: 'done', peak_mem_mib: {value: null, measured: false}, dispatch_latency_s: {value: null, measured: false}, wall_s: {value: null, measured: false}, peak_cpu_pct: {value: null, measured: false}, finished_s: 10}], window: {from_s: 0, to_s: 100}})
     assert.deepEqual(agg.remote.by_worker.constructor, {completed: 1, pass: 1, fail: 0, unverified: 0})
+    // a job record missing measurement fields (older result files) is counted as unmeasured, not a crash
+    const bare = aggregate({jobs: [{worker: 'w1', job_kind: 'test', verified: true, exit: 0, state: 'done', finished_s: 10}], window: {from_s: 0, to_s: 100}})
+    assert.equal(bare.remote.completed, 1)
+    assert.equal(bare.wall_s.unmeasured_jobs, 1); assert.equal(bare.peak_cpu_pct.unmeasured_jobs, 1); assert.equal(bare.dispatch_latency_s.unmeasured_jobs, 1)
+    assert.equal(bare.coordinator_memory_avoided.measured_mib.jobs, 0); assert.equal(bare.coordinator_memory_avoided.estimated_mib.jobs, 1)
   } finally { rmSync(dir, {recursive: true, force: true}) }
 })
 
