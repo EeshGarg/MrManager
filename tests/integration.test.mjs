@@ -2,7 +2,7 @@
 // Sandbox only (temp MR_ROOT, fake clock, file secret backend).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdirSync, mkdtempSync, readdirSync, writeFileSync, readFileSync, rmSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readdirSync, writeFileSync, readFileSync, rmSync, existsSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {DatabaseSync} from 'node:sqlite'
@@ -186,10 +186,23 @@ wrap('hourly report and lease notifications publish only when a channel dir is c
 })
 
 wrap('mr keeper status / autostart are local and dry-run by default (no registry write without --apply)', {}, sb => {
-  const mr = (...a) => JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), ...a], {env: sb.env, cwd: sb.root, encoding: 'utf8'}))
+  const xdg = join(sb.root, 'xdg-config')   // keeps the Linux unit directory inside the sandbox, never the real ~/.config
+  const mr = (...a) => JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), ...a], {env: {...sb.env, XDG_CONFIG_HOME: xdg}, cwd: sb.root, encoding: 'utf8'}))
   assert.deepEqual(mr('keeper', 'status'), {keepers: []})
   const dir = sb.repo('autostart')
   const e = mr('keeper', 'autostart', '--root', dir)
-  assert.equal(e.applied, false); assert.match(e.name, /^MrManagerKeeper-autostart-[0-9a-f]{8}$/); assert.match(e.command, /keeper run --root/)
-  assert.match(e.command, /conhost\.exe --headless/)
+  assert.equal(e.applied, false)
+  if (process.platform === 'linux') {
+    // Linux: a systemd --user unit, generated but never written or enabled without --apply.
+    assert.match(e.unit, /^mrmanager-keeper-autostart-[0-9a-f]{8}\.service$/)
+    assert.match(e.text, /ExecStart=.* keeper run --root "/); assert.match(e.text, /WantedBy=default\.target/)
+    assert.match(e.note, /dry run/)
+    assert.equal(existsSync(join(e.dir, e.unit)), false, 'dry run wrote no unit file')
+    assert.equal(existsSync(e.dir), false, 'dry run created no unit directory')
+    const a = mr('keeper', 'autostart', '--root', dir, '--apply')   // --apply writes the unit file only; nothing is enabled or started
+    assert.equal(a.applied, true); assert.equal(readFileSync(a.file, 'utf8'), e.text); assert.match(a.note, /NOT enabled/)
+  } else {
+    assert.match(e.name, /^MrManagerKeeper-autostart-[0-9a-f]{8}$/); assert.match(e.command, /keeper run --root/)
+    assert.match(e.command, /conhost\.exe --headless/)
+  }
 })
