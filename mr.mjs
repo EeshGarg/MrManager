@@ -5,12 +5,12 @@ import {resolvePaths, VERSION, PROTOCOL} from './lib/paths.mjs'
 import {OPS, mcpTools} from './lib/ops.mjs'
 import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping} from './lib/client.mjs'
 import {loadConfig, discovery} from './lib/config.mjs'
+import {localRunSplit} from './lib/argsplit.mjs'
 
 const argv0 = process.argv.slice(2)
-// local-run: everything after the first bare '--' is the child command line and is never parsed as mr flags.
-const dd = argv0[0] === 'local-run' ? argv0.indexOf('--') : -1
+const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : -1
 const childArgv = dd < 0 ? null : argv0.slice(dd + 1)
-const argv = dd < 0 ? argv0 : argv0.slice(0, dd)
+const argv = dd < 0 ? argv0 : argv0.slice(0, dd + (argv0[dd] === '--' ? 0 : 1))
 const pos = [], flags = {}
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
