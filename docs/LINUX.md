@@ -1,8 +1,10 @@
 # Native Linux support
 
-**Status: implemented, native Linux verification PENDING.** The code paths below were written and unit-tested with
-injected fixtures on a Windows host. The suite has not yet run on a real Linux machine, so this document does not claim
-that Linux works. Do not remove this banner until the commands in "Verifying on a real Linux host" pass there.
+**Status: verified on real Linux (0.16.9).** Every step of "Verifying on a real Linux host" passed on GitHub-hosted
+Ubuntu 24.04 runners, x86_64 and ARM64 (workflow `.github/workflows/linux.yml`, run 51561238575, 2026-12-24): the Linux
+tests, the full suite, a real `secret-tool` store/lookup/clear under GNOME Keyring, `mr install` into a throwaway HOME
+with the daemon started and `mr verify` clean, and the refusal path with no Secret Service (no plaintext written).
+Other distributions and desktop sessions are not yet verified; CI re-runs on every push to `main` and `release/**`.
 
 ## What changed
 
