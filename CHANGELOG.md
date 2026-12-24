@@ -3,6 +3,7 @@
 ## Unreleased
 
 - New (Linux, verification pending, see docs/LINUX.md): XDG base directories, `/proc/meminfo` and sysfs probes, a POSIX install (`~/.local/bin` shim, generated systemd user units that are never enabled) and `secret-tool` credential storage. With no credential store, secret writes are refused with `E_NO_CREDENTIAL_STORE`; the plaintext `file` backend is now sandbox-only on every platform (it was reachable on non-Windows hosts before). Windows behaviour is unchanged.
+- New (representative): `tools/representative.mjs` and `lib/representative.mjs`, a deterministic no-model helper that files a measured no-business `legislature_ack` for this repository when a live non-keeper AI session supplies its id. It never ballots, registers sessions or acts for another project; without a session it records the unmet obligation (see docs/LEGISLATURE.md section 12).
 
 ## 0.16.8 - 2026-12-23
 
