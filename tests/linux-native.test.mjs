@@ -3,6 +3,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync, readFileSync, existsSync, statSync, readdirSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
+import {spawnSync} from 'node:child_process'
 import {join} from 'node:path'
 import {xdgDirs, posixLayout} from '../lib/xdg.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
@@ -175,6 +176,19 @@ test('keeperUnitName is stable, distinguishes roots differing only by case, and 
 })
 test('shim text single-quotes the node and entry paths', () => {
   assert.equal(P.shimText("/o'dd/node", '/a b/mr.mjs'), `#!/bin/sh\nexec '/o'\\''dd/node' --disable-warning=ExperimentalWarning '/a b/mr.mjs' "$@"\n`)
+})
+test('shq and relShimText are inert for $, backtick, double quote, backslash, apostrophe, %, & and spaces in the node path', () => {
+  assert.equal(P.shq("a b"), "'a b'"); assert.equal(P.shq("it's"), `'it'\\''s'`)
+  for (const n of ['/a b/node', '/$HOME/`id`/n"q', '/100%/&/n\\x', "/o'dd/ünï/node"]) {
+    const t = P.relShimText(n)
+    assert.equal(t, `#!/bin/sh\nexec ${P.shq(n)} --disable-warning=ExperimentalWarning "$(dirname "$0")/../current/mr.mjs" "$@"\n`)
+  }
+})
+test('shq round-trips through a real sh', {skip: process.platform === 'win32' && 'needs sh'}, () => {
+  for (const s of ["a b", "it's", '$HOME `id` "q" \\ 100% & ;', 'ünï日本']) {
+    const r = spawnSync('/bin/sh', ['-c', `printf %s ${P.shq(s)}`], {encoding: 'utf8'})
+    assert.equal(r.stdout, s)
+  }
 })
 test('writeShim and writeUnit write executable shims and plain unit files (generated, never enabled)', () => {
   const d = tmp()
