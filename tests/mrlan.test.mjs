@@ -581,7 +581,7 @@ test('evidence ledger: V5 is additive, feature-detected, opaque labels, stats', 
   assert.equal(s.time_saved_s, (400 - 105) + (100 - 25))
   assert.equal(M.jobStats(db, {since: 250}).count, 2)
   assert.equal(M.jobStats(db, {worker: 'bessie'}).count, 0)
-  assert.equal(M.estimateMinutes(db, 'test'), 1); assert.equal(M.estimateMinutes(db, 'build'), 10)
+  assert.equal(M.estimateMinutes(db, 'test'), 10, 'short successful runs floor at the 10 minute default'); assert.equal(M.estimateMinutes(db, 'build'), 10)
   assert.throws(() => rec({repo_label: '/home/user/secret repo'}), {code: 'E_INVALID'})
   assert.throws(() => M.recordJob(db, {worker: 'Bad Name', job_kind: 'test'}), {code: 'E_INVALID'})
 })

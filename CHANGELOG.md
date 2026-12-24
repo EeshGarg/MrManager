@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.16.6 - 2026-12-23
+
+- Fix (exec telemetry): a job record without a `wall_s`, `peak_cpu_pct`, `peak_mem_mib` or `dispatch_latency_s` figure (such as an older result file) made `exec_telemetry` throw a `TypeError`. A missing figure now counts as unmeasured.
+- Fix (MrLAN probe): overlapping `refresh()` calls (the daemon tick does not await it) started duplicate `fleet.mjs status` calls and raced the backoff state. Concurrent refreshes now share one in-flight promise, and a worker's next-probe time is set before its status call is awaited.
+- Fix (secrets): secret files were written in place, so a concurrent reader could parse a partial file and throw an uncoded `SyntaxError` out of registration and MCP calls. Writes are now temp file plus rename, and `readSecret` returns `null` for an unparseable file.
+- Fix (MrLAN admission): on workers without configured volumes, admission ignored disk already budgeted by active leases and held snapshot bytes, and `disk_mb` defaulted to 0. Both are now subtracted, and a lease that states no `disk_mb` is charged a default per job kind (`JOB_DISK_MB`: smoke/demo 256, check/validate 512, test 1024, build/install 2048 MB; budgets, not measurements).
+- Fix (MrLAN cleanup): held snapshots whose volume or dir was removed from config were never planned and counted against quotas forever. They are now planned record-only (`path: null`); no file outside a configured root is ever addressed.
+- Fix (privacy): `compute_usage` per-worker rows aggregated every project's jobs for a project caller. They now cover only the caller's jobs, plus an `other_projects` counts-only summary. `compute_status.active_total` stays a fleet-wide count: aggregate, non-identifying fleet telemetry (totals, availability, capacity, congestion) is visible to all projects by owner decision.
+- Fix (legislature): a `priority_bump` without `from_priority` skipped the P0 ceiling. The caller's best live lease priority is now looked up server-side (a supplied value can only be stricter), and an unknown priority is not routine (`priority_unknown_bounds_unverifiable`). Strict-tier `worker_allocation` no longer returns a distinctive `E_FORBIDDEN`; it gets the same refusal as an incomplete legislative request.
+- Fix (exec telemetry): the result-directory cap kept the last N names in alphabetical order and could drop the newest; it now keeps the newest by mtime. Worker aliases such as `constructor` no longer collide with `Object.prototype` in `by_worker`.
+- Fix (MrLAN schedule): `estimateMinutes` included fast failures in the median; it now uses successful runs (exit 0 or unknown) only and never goes below the 10 minute default.
+- Fix (daemon): bad-token requests failed authentication before rate limiting and left no audit record. They now count against their own `anon:auth` rate bucket (`E_RATE_LIMIT` past the limit) and are audited as `auth.error` at most once per minute, with no token material.
+- Tests: `tests/audit2-minors.test.mjs`; `tests/leg-resources.test.mjs` and `tests/mrlan.test.mjs` assertions that encoded the old behavior (routine bump with unknown priority, `E_FORBIDDEN` for strict, unfloored estimate) were updated; a complete strict-tier `worker_allocation` is tested to be refused with nothing filed.
+
 ## 0.16.5 - 2026-12-23
 
 - Fix: the daemon could fail to start (exit code 1, seen on the 0.16.4 upgrade) when Windows refused the atomic rename of `discovery.json` because another process (another session or an MCP server) had it open (`EPERM`). `writeJsonAtomic` now retries `EPERM`/`EACCES`/`EBUSY` renames with a short bounded backoff (about 2 s) before raising.
