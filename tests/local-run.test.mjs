@@ -35,7 +35,7 @@ test('a passing and a failing run are recorded with exit, ok and finished time',
   assert.deepEqual(rows.map(r => r.exit_status), [0, 3])
   for (const r of rows) { assert.equal(r.job_kind, 'test'); assert.match(r.repo_label, /^[0-9a-f]{12}$/); assert.ok(r.finished >= r.started); assert.ok(r.exec_s >= 0); assert.equal(r.peak_mem_mb, null) }
   const t = hn.h.exec_telemetry(ctx, {})
-  assert.deepEqual(t.local, {jobs: 2, pass: 1, fail: 1})
+  assert.deepEqual(t.local, {jobs: 2, pass: 1, fail: 1, basis: 'recorded mr local-run runs only; other local runs are not seen'})
 })
 
 test('the child inherits no shell: metacharacters in arguments arrive literally', async () => {
@@ -102,7 +102,7 @@ test('local rows never change remote counts, estimates or utilization', () => {
   assert.deepEqual(after.remote, before.remote)
   assert.deepEqual(after.coordinator_memory_avoided, before.coordinator_memory_avoided)
   assert.equal(after.sources.ledger_rows, before.sources.ledger_rows)
-  assert.deepEqual(after.local, {jobs: 3, pass: 2, fail: 1})
+  assert.deepEqual(after.local, {jobs: 3, pass: 2, fail: 1, basis: 'recorded mr local-run runs only; other local runs are not seen'})
   assert.equal(estimateMinutes(db, 'test'), est); assert.ok(est >= DEFAULT_EST_MIN)
   assert.deepEqual(jobStats(db, {}), stats)
   // outside the window: not counted
