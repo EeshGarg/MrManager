@@ -214,5 +214,6 @@ async function main() {
 
 main().catch(e => {
   print({ok: false, error: {code: e.code ?? 'E_INTERNAL', message: e.message}})
+  console.error(`mr: ${e.code ?? 'E_INTERNAL'}: ${e.message}`)   // the JSON above is on stdout; a human or CI log reads stderr
   process.exitCode = 1
 })
