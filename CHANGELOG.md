@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.
+
 ## 0.16.9 - 2026-12-24
 
 - New (doctrine): `AI_OPS.md` and corporation-wide rules in AGENTS.md, CLAUDE.md and DevOps.md. Optional `reports.dir` (absolute path, off by default) also writes the hourly self-evaluation report there.

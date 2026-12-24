@@ -96,6 +96,7 @@ Not yet built: enforcement, leases, autonomous debate, provider failover and Mrs
   Install and upgrade never add keepers. A keeper proves the service is reachable, never an AI session: it cannot seat a
   project, carry weight, hold a lease or receive compute. See [docs/KEEPER.md](docs/KEEPER.md).
 - **Reconciliation.** `mr reconcile` separates registered / keeper_reachable / ai_session_active / workload_executing and lists discrepancies.
+- **Burn-rate forecast.** `mr usage` adds a `forecast` object per pool and window (`five_hour`, `seven_day`): burn rate over the last 60 min and since window start, projected usage at reset and projected time-to-limit, computed by `lib/burnrate.mjs` from samples MrManager recorded. It is an estimate, never provider-reported; it carries `basis` (sample count, span) and is `null` with a `reason` for fewer than 2 samples, a span under 5 min, stale samples or an elapsed window. The CLI also prints a one-line summary per window to stderr.
 - **Forecasting and utilization.** `mr forecast`, `mr selfeval`, `mr utilization` (read-only; unknown telemetry is never zero; no spending or reset redemption).
 - **Leases.** `lease_request|renew|release|list|admit`: advisory reservations of local CPU, memory and disk. Enforcement is off.
 - **Work queue and briefing.** `work_*` operations and `mr blockers`; `mr briefing` renders the operational report (the daemon publishes it at 08:00 America/Detroit when a channel directory is configured).
