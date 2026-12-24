@@ -1,0 +1,18 @@
+{
+  "schema": "mrm-testdeps/1",
+  "platforms": {"os": ["windows"], "arch": ["x64"]},
+  "toolchain": [
+    {"name": "git", "kind": "app", "version": "*", "mandatory": true}
+  ],
+  "hardware": {"gpu": false, "min_ram_mb": 2048},
+  "env": [],
+  "commands": {
+    "test": [
+      {"id": "test", "argv": ["npm", "test"], "cwd": ".", "timeout_s": 3600}
+    ]
+  },
+  "resources": {"peak_memory_mb": 2048, "cpus": 2, "disk_mb": 512, "duration_s": 900},
+  "network": "none",
+  "local_only_reason": "stub: classify and review before enabling remote execution",
+  "remote_execution": {"supported": false, "classes": ["local_only"]}
+}

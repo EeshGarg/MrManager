@@ -33,6 +33,7 @@ async function epoch() { return flags.epoch ? int(flags.epoch, 'epoch') : (await
 const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr status | health | usage | refresh | version | capabilities | diagnostics
   mr register [--root .] [--provider claude|codex] [--session ID]
+  mr org-reconcile [--apply] [--project DIR]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
   mr heartbeat --session ID          mr deregister --session ID
   mr allocation | council [--pool claude|codex]
   mr statement --task T --remaining R --requested N --minimum N --deadline D --justification J
@@ -207,6 +208,8 @@ async function main() {
   if (cmd === 'checkpoint' && flags.label) return print(await op('checkpoint', {label: String(flags.label), summary: String(flags.summary ?? ''), ...(flags.next ? {next: String(flags.next)} : {})}))
   if (cmd === 'approve' && rest[0]) return print(await op('approve', {project: rest[0], ...(flags.weight ? {weight: int(flags.weight, 'weight')} : {}), ...(flags.floor ? {floor: int(flags.floor, 'floor')} : {})}))
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
+  if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
   console.log(HELP)
   process.exitCode = 2
