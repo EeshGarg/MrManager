@@ -5,7 +5,7 @@ import {resolvePaths, VERSION, PROTOCOL} from './lib/paths.mjs'
 import {OPS, mcpTools} from './lib/ops.mjs'
 import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping} from './lib/client.mjs'
 import {loadConfig, discovery} from './lib/config.mjs'
-import {localRunSplit} from './lib/localrun.mjs'
+import {localRunSplit} from './lib/argsplit.mjs'
 
 const argv0 = process.argv.slice(2)
 const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : -1
