@@ -166,3 +166,19 @@ test('real OS-excluded port range (EACCES): daemon falls back', {skip: process.p
     await stopVia(sb, d)
   } finally { await sb.cleanup() }
 })
+
+test('single-instance probe: a daemon of another install on a neighbouring port is not a second instance', async () => {
+  const {createServer: httpServer} = await import('node:http')
+  const {anotherDaemonAnswers, instanceOf} = await import('../lib/daemon.mjs')
+  const paths = {state: join(REPO, 'nonexistent-state-a'), discovery: join(REPO, 'nonexistent-a.json'), daemonFile: join(REPO, 'nonexistent-b.json')}
+  const fake = instance => new Promise(ok => {
+    const s = httpServer((q, r) => { r.setHeader('content-type', 'application/json'); r.end(JSON.stringify({ok: true, protocol: '1', data: {version: '0.0.0', ...(instance === undefined ? {} : {instance})}})) })
+    s.listen(0, '127.0.0.1', () => ok({port: s.address().port, close: () => new Promise(c => s.close(c))}))
+  })
+  assert.match(instanceOf(paths), /^[0-9a-f]{12}$/)
+  assert.notEqual(instanceOf(paths), instanceOf({state: join(REPO, 'nonexistent-state-b')}))
+  for (const [instance, expected] of [[instanceOf({state: join(REPO, 'nonexistent-state-b')}), false], [instanceOf(paths), true], [undefined, true]]) {
+    const f = await fake(instance)
+    try { assert.equal(await anotherDaemonAnswers(paths, [f.port]), expected, `instance=${instance}`) } finally { await f.close() }
+  }
+})
