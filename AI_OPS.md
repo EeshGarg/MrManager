@@ -22,6 +22,10 @@ all remain in force; the doctrine authorizes feature expansion, not weaker gates
 - MrManager coordinates adoption of the doctrine across member projects and monitors compliance. It stays advisory and
   holds no privileged vote.
 
+## Org propagation
+
+- Organization requirements reach every eligible project through a versioned manifest (`org/`): `mr org-reconcile` reports drift,`--apply` makes safe repairs, `mr reconcile-ack` records adoption. Distributed, acknowledged and verified-by-behavior are distinct. See docs/ORG-PROPAGATION.md.
+
 ## Adversarial tester role
 
 A responsibility taken on when there is work for it. Its job is to break everything in order to find fault lines

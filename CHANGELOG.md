@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New (org propagation): versioned distribution manifest (`org/manifest.json` + templates) and ops `org_reconcile` (owner; dry run by default, `apply` for safe repairs only) and `org_reconcile_ack` (project). Checks registration, legislature seat, `reports/` + `REPORTING.md`, `competitors/`, `.mrm/testdeps.json`, the marked org-directives block in CLAUDE.md (also in the session start folder of nested layouts) and the mrmanager MCP server (report only). Never reads classified projects, never commits or deletes, refuses files with uncommitted changes. Hourly drift summary in the self-evaluation; `reconcile.autoApply` (default false). CLI: `mr org-reconcile`, `mr reconcile-ack`. See docs/ORG-PROPAGATION.md.
+
 ## 0.16.9 - 2026-12-24
 
 - New (doctrine): `AI_OPS.md` and corporation-wide rules in AGENTS.md, CLAUDE.md and DevOps.md. Optional `reports.dir` (absolute path, off by default) also writes the hourly self-evaluation report there.
