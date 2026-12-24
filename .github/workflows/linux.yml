@@ -49,8 +49,14 @@ jobs:
             rc=0; node mr.mjs verify || rc=$?
             node mr.mjs daemon stop || true
             test "$rc" = 0
-            ls "$HOME/.local/bin" "$HOME/.config/mrmanager/credentials"
-            if grep -rq "\"value\"" "$HOME/.config/mrmanager/credentials"; then echo "plaintext secret found"; exit 1; fi
+            ls "$HOME/.local/bin"
+            creds=$(find "$HOME" -type f -path '*credentials*' -name '*.secret')
+            echo "credential records:"; echo "$creds"
+            test -n "$creds" || { echo "no credential records written"; exit 1; }
+            for f in $creds; do
+              grep -q '"backend":"secret-tool"' "$f" || { echo "not stored in secret-tool: $f"; exit 1; }
+              if grep -q '"value"' "$f"; then echo "plaintext secret found: $f"; exit 1; fi
+            done
           '
       - name: 5. Refusal path (no Secret Service session) never writes plaintext
         run: |
@@ -58,5 +64,5 @@ jobs:
           if env -i HOME="$H" PATH=/usr/bin:/bin:$(dirname "$(command -v node)") node mr.mjs install --no-start --no-autostart; then
             echo "install succeeded without a credential store"; exit 1
           fi
-          if grep -rqs "\"value\"" "$H/.config/mrmanager/credentials"; then echo "plaintext secret found"; exit 1; fi
+          if find "$H" -type f -path '*credentials*' -exec grep -l '"value"' {} + 2>/dev/null | grep -q .; then echo "plaintext secret found"; exit 1; fi
           echo "refused as expected, no plaintext"
