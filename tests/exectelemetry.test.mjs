@@ -87,7 +87,7 @@ test('latency percentiles use measured values only', () => {
 test('pass/fail, local vs remote, window filter', () => {
   const a = T.aggregate({window: win, local: [{ok: true, finished_s: NOW - 5}, {ok: false, finished_s: NOW - 6}, {ok: true, finished_s: NOW - 999999}],
     jobs: [job(), job({exit: 1}), job({finished_s: NOW - 999999}), job({finished_s: null, verified: false, unverified_reason: 'no_result_file'})]})
-  assert.deepEqual(a.local, {jobs: 2, pass: 1, fail: 1})
+  assert.deepEqual(a.local, {jobs: 2, pass: 1, fail: 1, basis: 'recorded mr local-run runs only; other local runs are not seen'})
   assert.deepEqual([a.remote.completed, a.remote.pass, a.remote.fail, a.remote.unverified, a.remote.undated_excluded], [2, 1, 1, 0, 1])
 })
 
