@@ -51,14 +51,16 @@ jobs:
             node mr.mjs daemon stop || true
             test "$rc" = 0
             ls "$HOME/.local/bin"
-            creds=$(find "$HOME" -type f -path '*credentials*' -name '*.secret')
-            echo "credential records:"; echo "$creds"
-            test -n "$creds" || { echo "no credential records written"; exit 1; }
-            for f in $creds; do
-              grep -q '"backend":"secret-tool"' "$f" || { echo "not stored in secret-tool: $f"; exit 1; }
-              if grep -q '"value"' "$f"; then echo "plaintext secret found: $f"; exit 1; fi
-            done
           '
+          # Record checks run outside the single-quoted session script, so their own quoting is intact.
+          creds=$(find "$HOME" -type f -path '*credentials*' -name '*.secret')
+          echo "credential records:"; echo "$creds"
+          test -n "$creds" || { echo "no credential records written"; exit 1; }
+          for f in $creds; do
+            grep -q '"backend":"secret-tool"' "$f" || { echo "not stored in secret-tool: $f"; exit 1; }
+            if grep -q '"value"' "$f"; then echo "plaintext secret found: $f"; exit 1; fi
+          done
+          echo "all credential records point at secret-tool; none holds a secret"
       - name: 5. Refusal path (no Secret Service session) never writes plaintext
         run: |
           H=$(mktemp -d)
