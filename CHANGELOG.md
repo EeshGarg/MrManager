@@ -7,6 +7,7 @@
 - Fix (SQLite): a write lock held by another process past `busy_timeout` surfaced as an uncoded `database is locked` error; it is now a retryable `E_UNAVAILABLE` (HTTP 503).
 - Fix (compartments): the pseudonym secret file is written atomically (tmp + rename), so a crash cannot leave a truncated secret that rotates every pseudonym.
 - Tests: `tests/adversarial-locks-state.test.mjs`; the tail-truncation test is no longer a `todo`.
+- New (org propagation): versioned distribution manifest (`org/manifest.json` + templates) and ops `org_reconcile` (owner; dry run by default, `apply` for safe repairs only) and `org_reconcile_ack` (project). Checks registration, legislature seat, `reports/` + `REPORTING.md`, `competitors/`, `.mrm/testdeps.json`, the marked org-directives block in CLAUDE.md (also in the session start folder of nested layouts) and the mrmanager MCP server (report only). Never reads classified projects, never commits or deletes, refuses files with uncommitted changes. Hourly drift summary in the self-evaluation; `reconcile.autoApply` (default false). CLI: `mr org-reconcile`, `mr reconcile-ack`. See docs/ORG-PROPAGATION.md.
 
 ## 0.16.9 - 2026-12-24
 
