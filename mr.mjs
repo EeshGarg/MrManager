@@ -6,7 +6,11 @@ import {OPS, mcpTools} from './lib/ops.mjs'
 import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping} from './lib/client.mjs'
 import {loadConfig, discovery} from './lib/config.mjs'
 
-const argv = process.argv.slice(2)
+const argv0 = process.argv.slice(2)
+// local-run: everything after the first bare '--' is the child command line and is never parsed as mr flags.
+const dd = argv0[0] === 'local-run' ? argv0.indexOf('--') : -1
+const childArgv = dd < 0 ? null : argv0.slice(dd + 1)
+const argv = dd < 0 ? argv0 : argv0.slice(0, dd)
 const pos = [], flags = {}
 for (let i = 0; i < argv.length; i++) {
   const a = argv[i]
@@ -45,6 +49,8 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr fleet-monitor [--interval 60] [--once] [--plain]     (read-only live fleet dashboard for your own console; one status probe per refresh)
   mr fleet-run --worker W --root REPO --job smoke|demo|install|test|build|validate|check     (owner only, CLI only: gates, send, run, ledger row)
+  mr local-run [--kind test|build|check|validate|smoke|demo|install] [--root DIR] [--label LABEL] [--json] -- <program> [args...]
+      (owner only, CLI only: runs the program here without a shell, inherits output, exits with its code, gates on the coordinator memory limit, records one local ledger row; name npm.cmd, not npm)
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
@@ -114,6 +120,26 @@ async function main() {
       : {ok: false, dispatched: false, refused: 'project_not_registered'}
     console.log(redact(JSON.stringify(r, null, 2)))
     process.exitCode = r.ok ? 0 : r.dispatched ? 1 : 3
+    return
+  }
+  if (cmd === 'local-run') {
+    if (!childArgv?.length) { console.error('usage: mr local-run [--kind K] [--root DIR] [--label L] [--json] -- <program> [args...]'); process.exitCode = 2; return }
+    const L = await import('./lib/localrun.mjs'), os = await import('node:os')
+    const callOp = (name, args = {}) => call(paths, name, args, {token: tokenFor(paths, name, null)})
+    // Reserve from the daemon (70% normally); free/total are re-read live here (same machine, fresher than the daemon's 30 s cache).
+    // Daemon unreachable: the strict 70% limit applies and the reason says so.
+    const gate = async () => {
+      let g = {max_used_pct: 70, reason: 'daemon_unreachable_strict_70'}
+      try { g = await callOp('local_run_gate') } catch { console.error('mr local-run: daemon unreachable; applying the strict 70% memory limit') }
+      return {...g, mem_total_mib: Math.floor(os.totalmem() / 1048576), mem_free_mib: Math.floor(os.freemem() / 1048576)}
+    }
+    const r = await L.localRun({kind: String(flags.kind ?? 'check'), root: flags.root === undefined ? '.' : String(flags.root), label: flags.label === undefined ? undefined : String(flags.label), program: childArgv[0], args: childArgv.slice(1), callOp, gate})
+    const {exit, ...summary} = r
+    if (flags.json) print(summary)
+    else if (r.refused) console.error('mr local-run: refused (' + r.refused + ')' + (r.detail ? ': ' + r.detail : ''))
+    else console.error('mr local-run: exit ' + r.exit_status + ', ' + r.wall_s + ' s, peak memory not measured, ' + (r.recorded?.ok ? 'recorded' : 'NOT recorded (' + r.recorded?.reason + ')'))
+    if (r.recorded && !r.recorded.ok) console.error('mr local-run: warning: the outcome was not recorded (' + r.recorded.reason + '); nothing was retried')
+    process.exitCode = exit
     return
   }
   if (cmd === 'blockers') return print(await op('work_blockers'))
