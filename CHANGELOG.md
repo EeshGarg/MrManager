@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.8 - 2026-12-23
+
 - Fix (`mr local-run`): PowerShell drops a bare `--` before it reaches `mr.cmd`, so `mr local-run --kind smoke -- node ...` from PowerShell failed with a usage error (seen on the 0.16.7 install). The child command now also starts at the first token that is not one of local-run's own flags (`--kind`, `--root`, `--label`, `--json`). A `--` counts as the separator only directly after those flags, so a `--` in the child's own arguments is passed through. The parser lives in `lib/argsplit.mjs`, tested in `tests/local-run-args.test.mjs`.
 
 ## 0.16.7 - 2026-12-23
