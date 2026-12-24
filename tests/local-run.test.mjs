@@ -16,7 +16,7 @@ const OK_MEM = async () => ({max_used_pct: 70, reason: 'test', mem_total_mib: 16
 const mk = () => { const db = new DatabaseSync(':memory:'); for (const m of MIGRATIONS) if (m) db.exec(Array.isArray(m) ? m.join('\n') : m); return db }
 const ctx = {kind: 'owner', project: null}
 const harness = () => {
-  const db = mk(), h = {...L.createHandlers({db, gate: () => ({max_used_pct: 70, mem_total_mib: 1, mem_free_mib: 1})}), ...T.createHandlers({db, now: () => NOW, resultsDir: null})}
+  const db = mk(), h = {...L.createHandlers({db, gate: () => ({max_used_pct: 70, mem_total_mib: 1, mem_free_mib: 1})}), ...T.createHandlers({db, now: () => Math.floor(Date.now() / 1000) + 60, resultsDir: null})}
   return {db, h, callOp: async (n, a) => h[n](ctx, a)}
 }
 const run = (hn, program, args, extra = {}) => L.localRun({kind: 'test', root: '.', program, args, callOp: hn.callOp, gate: OK_MEM, ...extra})
@@ -130,9 +130,9 @@ test('the local alias cannot be a configured worker', () => {
 test('local ops are owner only, absent from MCP, and rejected for project tokens', async () => {
   for (const n of ['local_run_gate', 'local_job_record']) {
     assert.equal(OPS[n].auth, 'owner')
-    assert.ok(!mcpTools().some(([name]) => name === n))
+    assert.ok(!mcpTools().some(t => t.name === n))
   }
-  assert.ok(!mcpTools().some(([name]) => /local.?run/.test(name)))
+  assert.ok(!mcpTools().some(t => /local.?run/.test(t.name)))
   const sb = await sandbox({tag: 'mr-localrun-'})
   try {
     const core = sb.core(), p = sb.project(core, 'app1')
