@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.16.6 - 2026-12-23
+
 - Fix (exec telemetry): a job record without a `wall_s`, `peak_cpu_pct`, `peak_mem_mib` or `dispatch_latency_s` figure (such as an older result file) made `exec_telemetry` throw a `TypeError`. A missing figure now counts as unmeasured.
 - Fix (MrLAN probe): overlapping `refresh()` calls (the daemon tick does not await it) started duplicate `fleet.mjs status` calls and raced the backoff state. Concurrent refreshes now share one in-flight promise, and a worker's next-probe time is set before its status call is awaited.
 - Fix (secrets): secret files were written in place, so a concurrent reader could parse a partial file and throw an uncoded `SyntaxError` out of registration and MCP calls. Writes are now temp file plus rename, and `readSecret` returns `null` for an unparseable file.
