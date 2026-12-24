@@ -68,7 +68,7 @@ test('legislature ticks across midnight and repeated ticks at one instant are id
 
 // Deleting the newest records (after dropping and recreating the immutability triggers) leaves a perfectly linked shorter chain.
 // verify() only checks internal consistency, so the loss is invisible: there is no head anchor outside the table the attacker edits.
-test('hash chain: truncating the tail is detected', {todo: 'KNOWN GAP: no external head anchor; a shorter valid chain verifies ok (see docs/KNOWN-ISSUES.md)'}, async () => {
+test('hash chain: truncating the tail is detected', async () => {
   const sb = await sandbox({tag: 'mr-advt-'})
   const core = sb.core()
   try {
