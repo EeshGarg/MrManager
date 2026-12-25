@@ -285,3 +285,29 @@ wrap('report files need a UTC timestamp name and 2 sections; README and template
   writeFileSync(join(dir, stampName), '- Done: x\n- tests: y\n')
   assert.equal(checkReports(a.dir, T0, 10800).state, 'verified')
 })
+
+wrap('ci_report_filter is report-only: unfiltered push/pull_request workflows are flagged, filtered ones pass, nothing is edited', async sb => {
+  const k = sb.core(); sb.hour(0)
+  const wf = (name, text) => { const d = join(plain(sb, name), '.github', 'workflows'); mkdirSync(d, {recursive: true}); writeFileSync(join(d, 'ci.yml'), text); return join(d, 'ci.yml') }
+  const bad = wf('nofilter', 'name: ci\non:\n  push:\n    branches: [main]\n  pull_request:\njobs: {}\n')
+  wf('filtered', 'name: ci\non:\n  push:\n    paths-ignore: [\'**/*.md\']\n  pull_request:\n    paths-ignore: [\'**/*.md\']\njobs: {}\n')
+  wf('manual', 'name: ci\non:\n  workflow_dispatch:\njobs: {}\n')
+  wf('inline', 'name: ci\non: [push, pull_request]\njobs: {}\n')
+  plain(sb, 'nowf')
+  const before = readFileSync(bad, 'utf8')
+  const r = sb.ownerCall(k, 'org_reconcile', {apply: true})
+  assert.equal(st(rec(r, 'nofilter'), 'ci_report_filter'), 'missing')
+  assert.match(rec(r, 'nofilter').requirements.find(q => q.id === 'ci_report_filter').reason, /paths-ignore/)
+  assert.equal(st(rec(r, 'inline'), 'ci_report_filter'), 'missing')
+  for (const n of ['filtered', 'manual', 'nowf']) assert.equal(st(rec(r, n), 'ci_report_filter'), 'ok', n)
+  assert.equal(readFileSync(bad, 'utf8'), before, 'workflows are never edited')
+  assert.equal(rec(r, 'nofilter').requirements.find(q => q.id === 'ci_report_filter').repairable, false)
+})
+
+test('doctrine 1.1.0 lists ci_report_filter with its template and no repair', () => {
+  assert.equal(D.version, '1.1.0')
+  const q = D.requirements.find(r => r.id === 'ci_report_filter')
+  assert.equal(q.repair, null)
+  assert.match(D.templates['ci-report-only-filter.md'], /paths-ignore/)
+  assert.match(D.templates['ci-report-only-filter.md'], /v1\.1\.0/)
+})
