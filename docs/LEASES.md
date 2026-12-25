@@ -90,3 +90,10 @@ Chromium automation on Windows caused account lockouts, so browser tests are coo
 2. Merge `OPS_FRAGMENT` (now incl. `browser_hold`, `browser_hold_set`) into the ops table and `createHandlers(...)` into the dispatcher (`browser_hold_set` handler uses `ctx.project || 'owner'` as `by`).
 3. Browser launchers must call `lease_request {class:'browser', browser_reuse:true, max_browsers:1}` (or `lease_admit {class:'browser'}`) and not start a browser unless granted/ok; release the lease when done.
 4. Lifting the hold (`browser_hold_set {on:false}`) is an owner decision after remediation is verified in a disposable environment.
+## One-line wrapper: `mr lease-run`
+
+```
+mr lease-run [--session ID] [--priority 3] [--purpose TEXT] [--mem-mib N] [--cpu-pct N] [--disk-mib N] [--io low|med|high] [--ttl 120] [--wait 60] [--json] -- <program> [args...]
+```
+
+It beats the session (a lease needs a live non-keeper AI session), requests the lease, and runs the program only when it is granted. A queued lease is renewed and polled for up to `--wait` seconds, then cancelled. A denied lease (including unknown telemetry, insufficient memory or the browser hold) is refused with exit 3 and the program does not run; the daemon's RAM and resource rules are not bypassed. While the program runs the lease and the session are renewed every ttl/3 s; the lease is always released afterwards. The exit code is the program's own; a one-line result (or `--json`) reports lease id, wall time, exit status, renewals and whether the release succeeded. A yield request from a higher-priority lease is logged and stays advisory. Name `npm.cmd`, not `npm` on Windows (same rules as `mr local-run`). This wrapper writes to the DB lease table only; file-based request/response leases are not mirrored.

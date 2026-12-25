@@ -22,6 +22,13 @@ all remain in force; the doctrine authorizes feature expansion, not weaker gates
 - MrManager coordinates adoption of the doctrine across member projects and monitors compliance. It stays advisory and
   holds no privileged vote.
 
+- Stay live and seated without a keeper: run `mr beat --ttl 900` at the start of work and during real work (declare only time you are genuinely working; a TTL is a claim, not proof, so do not use a long TTL to stay seated while idle). It registers the session if needed and prints the session id to use as `rep_session`. A heartbeat is a cheap local call, never a model call and never a stand-in for work (docs/LEGISLATURE.md 2a).
+- Wrap heavy builds and tests in a lease so the dashboard and other sessions can see them: `mr lease-run --priority 3 --mem-mib 2048 --purpose "unit tests" -- npm.cmd test` (docs/LEASES.md). It never bypasses the memory reserve.
+
+## Org propagation
+
+- Organization requirements reach every eligible project through a versioned manifest (`org/`): `mr org-reconcile` reports drift,`--apply` makes safe repairs, `mr reconcile-ack` records adoption. Distributed, acknowledged and verified-by-behavior are distinct. See docs/ORG-PROPAGATION.md.
+
 ## Adversarial tester role
 
 A responsibility taken on when there is work for it. Its job is to break everything in order to find fault lines
