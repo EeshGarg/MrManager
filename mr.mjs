@@ -8,6 +8,7 @@ import {loadConfig, discovery} from './lib/config.mjs'
 import {localRunSplit, leaseRunSplit} from './lib/argsplit.mjs'
 import {burnLine} from './lib/burnrate.mjs'
 import {renderText as repoHealthText} from './lib/repohealth.mjs'
+import {accuracyLines} from './lib/forecastacc.mjs'
 
 const argv0 = process.argv.slice(2)
 const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : argv0[0] === 'lease-run' ? leaseRunSplit(argv0) : -1
@@ -37,6 +38,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr register [--root .] [--provider claude|codex] [--session ID]
   mr org-reconcile [--apply] [--project DIR]   mr repo-health [--project DIR] [--json]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
   mr ci-usage [--days 7]   (owner: GitHub Actions run/minute estimate via gh; read-only)
+  mr legislature-analytics [--days N]   mr blockers [--json] [--max-age S]   (owner; attendance/voting/lifecycle analytics; cross-project blocker rollup)
   mr heartbeat --session ID [--ttl S]          mr deregister --session ID
   mr beat [--session ID] [--ttl 600] [--provider claude|codex]   (one cheap call: registers the session if needed and renews its liveness; run it during real work)
   mr lease-run [--session ID] [--priority 3] [--purpose P] [--mem-mib N] [--cpu-pct N] [--disk-mib N] [--io low|med|high] [--ttl 120] [--wait 60] [--json] -- <program> [args...]
@@ -49,7 +51,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr channel [--addressed] [--limit N]
   mr hardware | staffing [--level 1|3|4] [--active development=4,testing=2] [--queue development=10]
   mr economics | knowledge | checkpoint --label L --summary S [--next N] | checkpoints
-  mr forecast | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
+  mr forecast | forecast-accuracy | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
   mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
   mr decisions [--state open|resolved|all]   mr decide ID --option N [--note TEXT]   mr briefing --now [--kind morning|evening]
@@ -256,6 +258,13 @@ async function main() {
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (cmd === 'repo-health') { const r = await op('repo_health', flags.project ? {project: String(flags.project)} : {}); return flags.json ? print(r) : console.log(repoHealthText(r)) }
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'forecast-accuracy') {
+    const r = await op('forecast_accuracy'); print(r)
+    for (const l of accuracyLines(r)) console.error('forecast-accuracy ' + l)
+    return
+  }
+  if (cmd === 'legislature-analytics') return print(await op('legislature_analytics', flags.days ? {days: int(flags.days, 'days')} : {}))
+  if (cmd === 'blockers') { const r = await op('blockers_rollup', flags['max-age'] ? {max_age_s: int(flags['max-age'], 'max-age')} : {}); return flags.json ? print(r) : console.log(r.markdown ?? JSON.stringify(r, null, 2)) }
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
   console.log(HELP)
   process.exitCode = 2
