@@ -7,6 +7,7 @@ import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping}
 import {loadConfig, discovery} from './lib/config.mjs'
 import {localRunSplit, leaseRunSplit} from './lib/argsplit.mjs'
 import {burnLine} from './lib/burnrate.mjs'
+import {renderText as repoHealthText} from './lib/repohealth.mjs'
 
 const argv0 = process.argv.slice(2)
 const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : argv0[0] === 'lease-run' ? leaseRunSplit(argv0) : -1
@@ -34,7 +35,7 @@ async function epoch() { return flags.epoch ? int(flags.epoch, 'epoch') : (await
 const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr status | health | usage | refresh | version | capabilities | diagnostics
   mr register [--root .] [--provider claude|codex] [--session ID]
-  mr org-reconcile [--apply] [--project DIR]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
+  mr org-reconcile [--apply] [--project DIR]   mr repo-health [--project DIR] [--json]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
   mr ci-usage [--days 7]   (owner: GitHub Actions run/minute estimate via gh; read-only)
   mr heartbeat --session ID [--ttl S]          mr deregister --session ID
   mr beat [--session ID] [--ttl 600] [--provider claude|codex]   (one cheap call: registers the session if needed and renews its liveness; run it during real work)
@@ -249,6 +250,7 @@ async function main() {
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
   if (cmd === 'ci-usage') return print(await op('ci_usage', flags.days ? {days: int(flags.days, 'days')} : {}))
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'repo-health') { const r = await op('repo_health', flags.project ? {project: String(flags.project)} : {}); return flags.json ? print(r) : console.log(repoHealthText(r)) }
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
   console.log(HELP)
