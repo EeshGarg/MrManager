@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.18.2 - 2026-12-25
+- Fix (CLI): the 0.18.1 blockers rollup command was shadowed by the existing `mr blockers` (work_blockers) and could not be reached. It is now `mr blockers-rollup [--json] [--max-age S]`; `mr blockers` is unchanged.
+
 ## 0.18.1 - 2026-12-25
 
 - Forecast persistence and accuracy: the daemon stores at most one burn-rate forecast snapshot per pool and window per 15 minutes (additive table `forecast_snapshots`, 30-day retention, no schema bump). New read-only op `forecast_accuracy` and CLI `mr forecast-accuracy` score stored forecasts against the final value of each reset window: MAE and bias by lead-time bucket (0-1h, 1-6h, 6-24h, 1-3d, 3-7d). Estimates, not provider-reported.
