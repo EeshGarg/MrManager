@@ -150,3 +150,7 @@ Weekly policy (owner-configurable, `pacing.seven_day_mode` and `pacing.seven_day
 8. Pass `--tasks` with the real count. Omitted means 0.
 9. Never include source code, credentials, personal data or sensitive repo names.
 10. Guide: docs/REPORTING.md. Check registration with `mr health`.
+
+## Burn-rate forecast (`usage` op)
+
+Each pool in `usage` carries `forecast.<window>` for `five_hour` and `seven_day`. It is derived only from the usage samples the daemon already recorded (same reset instance only); there are no model calls and no network. Fields: `estimate: true`, `provider_reported: false`, `unit` (percent points per hour), `basis` (`samples`, `span_s`, `first`, `last`, `age_s`) and `forecast`. When present, `forecast` holds `rate_per_hour` (from the last 60 min when it has at least 2 samples spanning 5 min, otherwise since window start, which assumes zero usage at window start; `rate_basis` says which), both rates under `burn_rate`, `hours_to_reset`, `projected_at_reset` (can exceed 100) and `time_to_limit` (`seconds`, `at`, `before_reset`; `null` with `time_to_limit_reason` when no burn is measured). `forecast` is `null` with `reason` `insufficient_samples` (fewer than 2), `span_too_short`, `stale_samples` (newest older than 15 min), `window_elapsed_or_unknown`, `no_usable_rate` or `now_invalid`. Unavailable is never zero. `mr usage` prints one summary line per window to stderr, labelled as an estimate. Advisory only; it is separate from the `forecast` op and pacing.

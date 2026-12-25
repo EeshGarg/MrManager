@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.17.0 - 2026-12-24
+
+- New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.
+- Fix (legislature): the hash chain now has an external head anchor (<data>/legislature-head.json, written atomically after commits). legislature_verify fails if the newest records were deleted, the chain was rewritten behind the anchor, or the anchor file is corrupt. Deleting the anchor file itself is still not detected (it is re-created); an anchor on separate storage is future work.
+- Fix (SQLite): a write lock held by another process past `busy_timeout` surfaced as an uncoded `database is locked` error; it is now a retryable `E_UNAVAILABLE` (HTTP 503).
+- Fix (compartments): the pseudonym secret file is written atomically (tmp + rename), so a crash cannot leave a truncated secret that rotates every pseudonym.
+- Tests: `tests/adversarial-locks-state.test.mjs`; the tail-truncation test is no longer a `todo`.
+- New (org propagation): versioned distribution manifest (`org/manifest.json` + templates) and ops `org_reconcile` (owner; dry run by default, `apply` for safe repairs only) and `org_reconcile_ack` (project). Checks registration, legislature seat, `reports/` + `REPORTING.md`, `competitors/`, `.mrm/testdeps.json`, the marked org-directives block in CLAUDE.md (also in the session start folder of nested layouts) and the mrmanager MCP server (report only). Never reads classified projects, never commits or deletes, refuses files with uncommitted changes. Hourly drift summary in the self-evaluation; `reconcile.autoApply` (default false). CLI: `mr org-reconcile`, `mr reconcile-ack`. See docs/ORG-PROPAGATION.md.
+
 ## 0.16.9 - 2026-12-24
 
 - New (doctrine): `AI_OPS.md` and corporation-wide rules in AGENTS.md, CLAUDE.md and DevOps.md. Optional `reports.dir` (absolute path, off by default) also writes the hourly self-evaluation report there.
