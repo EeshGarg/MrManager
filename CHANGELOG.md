@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New (legislature analytics): op `legislature_analytics` (read-only over the hash chain; owner sees everything, a project sees its own seat plus aggregates) and CLI `mr legislature-analytics [--days N]`: per-seat sessions on roster, present, missed, inferred and documented (`legislature_explain`) causes, attendance %, current streak, last present; per-proposal lifecycle timestamps, votes, turnout and threshold result; and decision implementation verification. New op `legislature_implemented {proposal, evidence}` (owner or the proposing project) appends an advisory `implementation` record to the chain (append-only, max 5 per decision); a passed decision without one is reported `unverified`. Existing records are never rewritten. Code: `lib/leganalytics.mjs`; tests: `tests/leganalytics.test.mjs`.
+- New (blockers rollup): owner-only op `blockers_rollup` (never on MCP) and CLI `mr blockers [--json] [--max-age S]`: parses the Blockers section (heading or bold label) of the newest valid, non-stale hourly report of each eligible non-classified project, groups similar items across projects (token-set similarity >= 0.6), flags owner/approval-dependent items, and returns JSON plus markdown. Classified directories are never opened. Code: `lib/blockers.mjs` (pure parsing); fixture tests in `tests/blockers.test.mjs`. `lib/orgprop.mjs` now exports `reportFiles`, `eligibleProjects` and a few helpers (no behaviour change).
+
 ## 0.17.0 - 2026-12-24
 
 - New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.

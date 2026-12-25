@@ -35,6 +35,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr status | health | usage | refresh | version | capabilities | diagnostics
   mr register [--root .] [--provider claude|codex] [--session ID]
   mr org-reconcile [--apply] [--project DIR]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
+  mr legislature-analytics [--days N]   mr blockers [--json] [--max-age S]   (owner; attendance/voting/lifecycle analytics; cross-project blocker rollup)
   mr heartbeat --session ID [--ttl S]          mr deregister --session ID
   mr beat [--session ID] [--ttl 600] [--provider claude|codex]   (one cheap call: registers the session if needed and renews its liveness; run it during real work)
   mr lease-run [--session ID] [--priority 3] [--purpose P] [--mem-mib N] [--cpu-pct N] [--disk-mib N] [--io low|med|high] [--ttl 120] [--wait 60] [--json] -- <program> [args...]
@@ -248,6 +249,8 @@ async function main() {
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'legislature-analytics') return print(await op('legislature_analytics', flags.days ? {days: int(flags.days, 'days')} : {}))
+  if (cmd === 'blockers') { const r = await op('blockers_rollup', flags['max-age'] ? {max_age_s: int(flags['max-age'], 'max-age')} : {}); return flags.json ? print(r) : console.log(r.markdown ?? JSON.stringify(r, null, 2)) }
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
   console.log(HELP)
   process.exitCode = 2
