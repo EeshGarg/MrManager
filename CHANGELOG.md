@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New (repo health): owner-only op `repo_health` and `mr repo-health [--project NAME] [--json]`, a report-only check of every eligible, non-classified project repository: abandoned worktree candidates, merged-but-undeleted branches, object-store size and gc advice, large generated directories, detached HEAD, stashes, last fetch and ahead/behind, with a suggested command list that MrManager never runs. Read-only git via execFile with timeouts, 2 at a time; classified projects are never read. `repo_health.stale_days` (default 3). Logic in `lib/repohealth.mjs`; docs in `docs/REPO-HEALTH.md`. Tests: `tests/repohealth.test.mjs`.
+
 ## 0.17.0 - 2026-12-24
 
 - New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.
