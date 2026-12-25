@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Forecast persistence and accuracy: the daemon stores at most one burn-rate forecast snapshot per pool and window per 15 minutes (additive table `forecast_snapshots`, 30-day retention, no schema bump). New read-only op `forecast_accuracy` and CLI `mr forecast-accuracy` score stored forecasts against the final value of each reset window: MAE and bias by lead-time bucket (0-1h, 1-6h, 6-24h, 1-3d, 3-7d). Estimates, not provider-reported.
+- `usage` forecasts gain a weekly pace view (required %/h to end at `pacing.weekly_target_pct`, default 95, versus the current rate) and a session view (projected end-of-window utilization and headroom). Pure functions in `lib/forecastacc.mjs`; tests in `tests/forecastacc.test.mjs`.
+
 ## 0.18.0 - 2026-12-25
 - Fix (errors): `E_CONFIG` is now a registered error code (HTTP 503). `org_reconcile` failing closed on a missing `reconcile.classified` previously surfaced as an internal error; found by the adversarial op fuzz.
 
