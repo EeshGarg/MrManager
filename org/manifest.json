@@ -1,6 +1,6 @@
 {
   "schema": "mrm-org-manifest/1",
-  "doctrine_version": "1.0.0",
+  "doctrine_version": "1.1.0",
   "description": "Organization requirements every eligible project inherits. Checks are deterministic (files and database only); repairs are safe (create or update managed content, never delete, never commit).",
   "requirements": [
     {"id": "registered", "title": "Registered in MrManager", "applies_to": {"kind": "eligible"}, "check": {"type": "registered"}, "repair": null,
@@ -14,6 +14,8 @@
     {"id": "org_directives", "title": "Org directives block in CLAUDE.md", "applies_to": {"kind": "eligible"}, "check": {"type": "marker_block", "path": "CLAUDE.md", "template": "org-directives.md", "marker": "mrmanager:org-directives"}, "repair": {"type": "write_marker_block"}},
     {"id": "org_directives_parent", "title": "Org directives block in the session start folder (nested layout)", "applies_to": {"kind": "eligible"}, "check": {"type": "marker_block", "path": "CLAUDE.md", "template": "org-directives.md", "marker": "mrmanager:org-directives", "scope": "parent"}, "repair": {"type": "write_marker_block"}},
     {"id": "mcp_server", "title": "mrmanager MCP server defined (.mcp.json) and enabled", "applies_to": {"kind": "eligible"}, "check": {"type": "mcp_config"}, "repair": null,
-     "note": "Report only: the owner enables servers in project settings; reconcile never edits them."}
+     "note": "Report only: the owner enables servers in project settings; reconcile never edits them."},
+    {"id": "ci_report_filter", "title": "CI skips report-only changes (paths-ignore / paths on push and pull_request workflows)", "applies_to": {"kind": "eligible"}, "check": {"type": "ci_report_filter", "template": "ci-report-only-filter.md"}, "repair": null,
+     "note": "Report only: workflows are project-owned; reconcile never edits them."}
   ]
 }

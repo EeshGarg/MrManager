@@ -7,6 +7,7 @@ import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping}
 import {loadConfig, discovery} from './lib/config.mjs'
 import {localRunSplit, leaseRunSplit} from './lib/argsplit.mjs'
 import {burnLine} from './lib/burnrate.mjs'
+import {renderText as repoHealthText} from './lib/repohealth.mjs'
 
 const argv0 = process.argv.slice(2)
 const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : argv0[0] === 'lease-run' ? leaseRunSplit(argv0) : -1
@@ -34,7 +35,8 @@ async function epoch() { return flags.epoch ? int(flags.epoch, 'epoch') : (await
 const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr status | health | usage | refresh | version | capabilities | diagnostics
   mr register [--root .] [--provider claude|codex] [--session ID]
-  mr org-reconcile [--apply] [--project DIR]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
+  mr org-reconcile [--apply] [--project DIR]   mr repo-health [--project DIR] [--json]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
+  mr ci-usage [--days 7]   (owner: GitHub Actions run/minute estimate via gh; read-only)
   mr heartbeat --session ID [--ttl S]          mr deregister --session ID
   mr beat [--session ID] [--ttl 600] [--provider claude|codex]   (one cheap call: registers the session if needed and renews its liveness; run it during real work)
   mr lease-run [--session ID] [--priority 3] [--purpose P] [--mem-mib N] [--cpu-pct N] [--disk-mib N] [--io low|med|high] [--ttl 120] [--wait 60] [--json] -- <program> [args...]
@@ -50,7 +52,8 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr forecast | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
   mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
-  mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
+  mr decisions [--state open|resolved|all]   mr decide ID --option N [--note TEXT]   mr briefing --now [--kind morning|evening]
+   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr fleet-monitor [--interval 60] [--once] [--plain]     (read-only live fleet dashboard for your own console; one status probe per refresh)
   mr fleet-run --worker W --root REPO --job smoke|demo|install|test|build|validate|check     (owner only, CLI only: gates, send, run, ledger row)
@@ -246,7 +249,12 @@ async function main() {
   if (cmd === 'checkpoint' && flags.label) return print(await op('checkpoint', {label: String(flags.label), summary: String(flags.summary ?? ''), ...(flags.next ? {next: String(flags.next)} : {})}))
   if (cmd === 'approve' && rest[0]) return print(await op('approve', {project: rest[0], ...(flags.weight ? {weight: int(flags.weight, 'weight')} : {}), ...(flags.floor ? {floor: int(flags.floor, 'floor')} : {})}))
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
+  if (cmd === 'decisions') return print(await op('decision_list', {...(flags.state ? {state: String(flags.state)} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'decide' && rest[0]) return print(await op('decision_resolve', {id: int(rest[0], 'id'), ...(flags.option !== undefined ? {option: int(flags.option, 'option')} : {}), ...(flags.note ? {note: String(flags.note)} : {})}))
+  if (cmd === 'briefing' && flags.now) { const r = await op('briefing_now', {...(flags.kind ? {kind: String(flags.kind)} : {})}); return console.log(r.markdown) }
+  if (cmd === 'ci-usage') return print(await op('ci_usage', flags.days ? {days: int(flags.days, 'days')} : {}))
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'repo-health') { const r = await op('repo_health', flags.project ? {project: String(flags.project)} : {}); return flags.json ? print(r) : console.log(repoHealthText(r)) }
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
   console.log(HELP)

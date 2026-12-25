@@ -27,19 +27,20 @@ CLAUDE.md block.
 Classified projects (`reconcile.classified` plus the `strict` classification tier; id/directory-name prefix or glob) are never
 read and never written. They appear only as `classified: self-managed`. Names exist only in the owner's config.
 
-## Requirements (doctrine 1.0.0)
+## Requirements (doctrine 1.1.0)
 
 | id | check | safe repair |
 |---|---|---|
 | `registered` | a registered project has this root | none (created by the first session) |
 | `legislature_seat` | approved and a member of a pool | none |
 | `reports_dir` | `reports/` | create |
-| `reporting_md` | `reports/REPORTING.md` (filename format, Done/Tests/Blockers/Next) | create or update only if it carries the managed marker; a project-owned file is never overwritten |
+| `reporting_md` | `reports/REPORTING.md` (filename format; Done/Tests/Blockers/Next recommended, at least two required) | create or update only if it carries the managed marker; a project-owned file is never overwritten |
 | `competitors_dir` | `competitors/` | create |
 | `testdeps` | `.mrm/testdeps.json` valid (`mrm-testdeps/1`, docs/TESTDEPS.md) | scaffold a stub only if absent; an invalid existing file is `blocked` and left alone |
 | `org_directives` | `<!-- mrmanager:org-directives v=X -->` block in CLAUDE.md | create the file with only the block, append the block, or rewrite only the text between the markers |
 | `org_directives_parent` | same, in the session start folder of a nested layout | same |
 | `mcp_server` | `.mcp.json` defines `mrmanager` and project settings enable it | none: report only; settings are never edited |
+| `ci_report_filter` | every `.github/workflows` file triggered by push or pull_request has `paths-ignore` or `paths` | none: report only; workflows are never edited (template: `org/templates/ci-report-only-filter.md`) |
 
 Unbalanced/duplicate markers or a block newer than this MrManager are `blocked`, never rewritten.
 
@@ -62,3 +63,13 @@ Once an hour the daemon runs the dry run and adds counts (never names) to the ho
 
 Writes only inside the project (symlinks refused), only managed content, create-or-update only. Inside a git working tree an
 existing target file must have no uncommitted changes (status unreadable counts as dirty). No commit, no delete, no settings edits.
+
+## Fail-closed behavior and report validation
+
+- `org_reconcile` refuses with `E_CONFIG` ("set reconcile.classified (may be []) before running org propagation") unless `reconcile.classified` is explicitly present in the owner config (an empty list is fine). The hourly daemon check then records a *skipped* state in the report and the audit log and reads no project folder. There is no default for this key on purpose.
+- A directory is also treated as classified when any matched database row resolves to the `strict` tier through `resolveTier` (not only when a config pattern matches the folder name), so a project registered under a different id or folder name than its pattern still stays untouched.
+- Hourly report validity matches the org collector: the file name carries a UTC timestamp (`<date>T<HH>Z.md` forms), README and template files never count, and at least two of done/tests/blockers/next must be present as headings or list items, case-insensitive. All four are recommended.
+
+## Tier pattern health
+
+`health` (owner: the patterns; other callers: a count and warning only), `classification_tiers` (owner), `mr verify` and the hourly self-evaluation (count only) warn when a strict/elevated pattern matches no registered project. A dead pattern means the intended project silently resolves to `standard`. It is a loud warning, not a verify failure, because a pattern may precede registration.
