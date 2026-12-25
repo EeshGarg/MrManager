@@ -3,6 +3,9 @@
 ## Unreleased
 
 - New (MCP propagation): MCP servers older than the installed version no longer silently miss new tools. `register` and `heartbeat` accept an optional `client_version` (old clients still work); the daemon records it per live session and `health` (`stale_clients`) plus the hourly self-evaluation list sessions below the installed version (counts and project ids, compartment-redacted) as "stale client: restart the AI session to load vX". New MCP tool `mrm_call` {op, input} forwards any operation that is MCP-eligible in the daemon's current registry (daemon-side auth, schema and eligibility checks; owner operations refused). `tools/list` and `initialize` carry an upgrade note when the daemon is newer (checked at most every 10 min). See docs/MCP-VERSIONING.md. Free-form object inputs (`additionalProperties: true`) are now bounded to 4 levels of nesting by the validator. Tests: `tests/client-version.test.mjs`.
+- Security (tiers): new pure `tierPatternHealth`: every strict/elevated pattern that matches no registered project is reported as a loud warning in `health` (owner sees the pattern, others a count), `classification_tiers` (owner), `mr verify` (warning, never a failure) and the hourly self-evaluation (count only). Prevents a project meant to be strict silently resolving to standard.
+- Security (org propagation): `org_reconcile` now fails closed with `E_CONFIG` unless `reconcile.classified` is explicitly configured (may be `[]`; the default no longer supplies it); the hourly dry run records a skipped state and reads no folders. A dir whose matched database row resolves to strict is classified too.
+- Fix (org propagation): hourly-report validation now matches the org collector: at least 2 of done/tests/blockers/next (headings or list items, case-insensitive), UTC-timestamped file name, README/template files never count. `org/templates/REPORTING.md` recommends all four.
 
 ## 0.17.0 - 2026-12-24
 
