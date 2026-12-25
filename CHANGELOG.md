@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Security (tiers): new pure `tierPatternHealth`: every strict/elevated pattern that matches no registered project is reported as a loud warning in `health` (owner sees the pattern, others a count), `classification_tiers` (owner), `mr verify` (warning, never a failure) and the hourly self-evaluation (count only). Prevents a project meant to be strict silently resolving to standard.
+- Security (org propagation): `org_reconcile` now fails closed with `E_CONFIG` unless `reconcile.classified` is explicitly configured (may be `[]`; the default no longer supplies it); the hourly dry run records a skipped state and reads no folders. A dir whose matched database row resolves to strict is classified too.
+- Fix (org propagation): hourly-report validation now matches the org collector: at least 2 of done/tests/blockers/next (headings or list items, case-insensitive), UTC-timestamped file name, README/template files never count. `org/templates/REPORTING.md` recommends all four.
+
 ## 0.17.0 - 2026-12-24
 
 - New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.
