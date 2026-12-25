@@ -7,6 +7,7 @@ import {call, tokenFor, tryProject, registerHere, startDaemon, stopDaemon, ping}
 import {loadConfig, discovery} from './lib/config.mjs'
 import {localRunSplit, leaseRunSplit} from './lib/argsplit.mjs'
 import {burnLine} from './lib/burnrate.mjs'
+import {accuracyLines} from './lib/forecastacc.mjs'
 
 const argv0 = process.argv.slice(2)
 const dd = argv0[0] === 'local-run' ? localRunSplit(argv0) : argv0[0] === 'lease-run' ? leaseRunSplit(argv0) : -1
@@ -47,7 +48,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr channel [--addressed] [--limit N]
   mr hardware | staffing [--level 1|3|4] [--active development=4,testing=2] [--queue development=10]
   mr economics | knowledge | checkpoint --label L --summary S [--next N] | checkpoints
-  mr forecast | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
+  mr forecast | forecast-accuracy | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
   mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
@@ -248,6 +249,11 @@ async function main() {
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'forecast-accuracy') {
+    const r = await op('forecast_accuracy'); print(r)
+    for (const l of accuracyLines(r)) console.error('forecast-accuracy ' + l)
+    return
+  }
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
   console.log(HELP)
   process.exitCode = 2
