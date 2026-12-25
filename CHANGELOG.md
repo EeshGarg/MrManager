@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Forecast persistence and accuracy: the daemon stores at most one burn-rate forecast snapshot per pool and window per 15 minutes (additive table `forecast_snapshots`, 30-day retention, no schema bump). New read-only op `forecast_accuracy` and CLI `mr forecast-accuracy` score stored forecasts against the final value of each reset window: MAE and bias by lead-time bucket (0-1h, 1-6h, 6-24h, 1-3d, 3-7d). Estimates, not provider-reported.
+- `usage` forecasts gain a weekly pace view (required %/h to end at `pacing.weekly_target_pct`, default 95, versus the current rate) and a session view (projected end-of-window utilization and headroom). Pure functions in `lib/forecastacc.mjs`; tests in `tests/forecastacc.test.mjs`.
+
 ## 0.17.0 - 2026-12-24
 
 - New (usage): `usage` now includes a per-pool, per-window `forecast` (five-hour and weekly): burn rate over the last 60 minutes and since window start, projected usage at reset and projected time-to-limit. It is an estimate computed by the pure `lib/burnrate.mjs` from samples MrManager recorded, labelled `provider_reported: false`, with a `basis` (sample count, span); with fewer than 2 samples or too short a span it is `null` with a `reason`. `mr usage` also prints a one-line estimate summary per window to stderr. No model calls, no network. Tests: `tests/burnrate.test.mjs`.
