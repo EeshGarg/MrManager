@@ -7,10 +7,10 @@ import {rmSync} from 'node:fs'
 const rmSyncAll = p => rmSync(p, {recursive: true, force: true})
 import {sandbox, T0} from './helpers/sandbox.mjs'
 import {OPS, mcpTools} from '../lib/ops.mjs'
-import {loadDoctrine, parseBlock, excludedReason, orgConfig, gitDirty} from '../lib/orgprop.mjs'
+import {loadDoctrine, parseBlock, excludedReason, orgConfig, gitDirty, reportSections, checkReports} from '../lib/orgprop.mjs'
 import {validateManifest} from '../lib/testdeps.mjs'
 
-const wrap = (name, fn, opts) => test(name, async () => { const sb = await sandbox({tag: 'mr-org-', ...opts}); try { await fn(sb) } finally { await sb.cleanup() } })
+const wrap = (name, fn, opts) => test(name, async () => { const sb = await sandbox({tag: 'mr-org-', config: {reconcile: {classified: []}}, ...opts}); try { await fn(sb) } finally { await sb.cleanup() } })
 const D = loadDoctrine()
 const rec = (r, name) => r.projects.find(p => p.project === name)
 const st = (p, id) => p.requirements.find(q => q.id === id).state
@@ -201,7 +201,7 @@ wrap('the hourly drift check is a dry run by default and reaches the report as c
 })
 
 wrap('autoApply true lets the hourly check repair', async sb => {
-  const c = JSON.parse(readFileSync(sb.paths.configFile, 'utf8')); c.reconcile = {autoApply: true}; writeFileSync(sb.paths.configFile, JSON.stringify(c))
+  const c = JSON.parse(readFileSync(sb.paths.configFile, 'utf8')); c.reconcile = {classified: [], autoApply: true}; writeFileSync(sb.paths.configFile, JSON.stringify(c))
   const core = sb.core(); sb.hour(0)
   const d = sb.project(core, 'alpha').dir
   core.tick()
@@ -235,4 +235,79 @@ wrap('mcp server check is report-only; report layouts are all accepted', async s
   writeFileSync(join(d, 'reports', day, `${hh}20Z.md`), body)
   assert.equal(q().behavior.report.state, 'verified')
   assert.equal(q().behavior.report.latest, `${day}/${hh}20Z.md`)
+})
+wrap('org_reconcile fails closed when reconcile.classified is not configured; the hourly check records a skip and reads nothing', async sb => {
+  const rdir = join(sb.root, 'rep')
+  const c = JSON.parse(readFileSync(sb.paths.configFile, 'utf8')); delete c.reconcile; c.reports = {dir: rdir}; c.schedule = {events: []}; writeFileSync(sb.paths.configFile, JSON.stringify(c))
+  const core = sb.core(); sb.hour(0)
+  const d = sb.project(core, 'alpha').dir
+  assert.equal(orgConfig(JSON.parse(readFileSync(sb.paths.configFile, 'utf8'))).classifiedConfigured, false)
+  let err; try { sb.ownerCall(core, 'org_reconcile') } catch (e) { err = e }
+  assert.equal(err?.code, 'E_CONFIG'); assert.match(err.message, /set reconcile\.classified \(may be \[\]\) before running org propagation/)
+  core.tick()
+  assert.ok(!existsSync(join(d, 'CLAUDE.md')))
+  const body = readFileSync(join(rdir, readdirSync(rdir).find(n => /^hourly-/.test(n))), 'utf8')
+  assert.match(body, /## Org propagation\n- skipped: /)
+  assert.ok(!body.includes('eligible projects'))
+})
+
+wrap('a dir whose database row resolves to strict is classified even when only the row (not the folder name) matches', async sb => {
+  const c = JSON.parse(readFileSync(sb.paths.configFile, 'utf8')); c.reconcile = {classified: []}; c.classification_tiers = {strict: ['repos*']}; writeFileSync(sb.paths.configFile, JSON.stringify(c))
+  const k = sb.core(); sb.hour(0)
+  const a = sb.project(k, 'alpha')
+  // the owner pattern matches the registered row's root basename, not the folder name 'alpha'
+  const c2 = JSON.parse(readFileSync(sb.paths.configFile, 'utf8')); c2.classification_tiers = {strict: [a.id]}; writeFileSync(sb.paths.configFile, JSON.stringify(c2))
+  writeFileSync(join(a.dir, 'CLAUDE.md'), 'untouched')
+  const r = sb.ownerCall(sb.core(), 'org_reconcile', {apply: true})
+  assert.deepEqual(r.classified.map(x => x.project), ['alpha'])
+  assert.equal(r.projects.length, 0)
+  assert.equal(readFileSync(join(a.dir, 'CLAUDE.md'), 'utf8'), 'untouched')
+})
+
+test('hourly report validation: at least 2 of done/tests/blockers/next, headings or list items, case-insensitive', () => {
+  assert.deepEqual(reportSections('## done\nx\n## NEXT\ny'), ['done', 'next'])
+  assert.deepEqual(reportSections('- **Tests**: ok\n* Blockers: none\n'), ['tests', 'blockers'])
+  assert.deepEqual(reportSections('Done everything\n'), [])
+  assert.deepEqual(reportSections('## Done\n'), ['done'])
+})
+
+wrap('report files need a UTC timestamp name and 2 sections; README and templates never count', async sb => {
+  const core = sb.core(); sb.hour(0)
+  const a = sb.project(core, 'alpha')
+  const iso = new Date(T0 * 1000).toISOString(), stampName = iso.slice(0, 13) + 'Z.md'
+  const dir = join(a.dir, 'reports'); mkdirSync(dir, {recursive: true})
+  writeFileSync(join(dir, 'README.md'), '## Done\n## Tests\n## Blockers\n## Next\n')
+  writeFileSync(join(dir, 'REPORTING.md'), '## Done\n## Tests\n## Blockers\n## Next\n')
+  writeFileSync(join(dir, 'report.md'), '## Done\n## Tests\n')
+  assert.equal(checkReports(a.dir, T0, 10800).state, 'none')
+  writeFileSync(join(dir, stampName), '## Done\nx\n')
+  assert.equal(checkReports(a.dir, T0, 10800).state, 'invalid')
+  writeFileSync(join(dir, stampName), '- Done: x\n- tests: y\n')
+  assert.equal(checkReports(a.dir, T0, 10800).state, 'verified')
+})
+
+wrap('ci_report_filter is report-only: unfiltered push/pull_request workflows are flagged, filtered ones pass, nothing is edited', async sb => {
+  const k = sb.core(); sb.hour(0)
+  const wf = (name, text) => { const d = join(plain(sb, name), '.github', 'workflows'); mkdirSync(d, {recursive: true}); writeFileSync(join(d, 'ci.yml'), text); return join(d, 'ci.yml') }
+  const bad = wf('nofilter', 'name: ci\non:\n  push:\n    branches: [main]\n  pull_request:\njobs: {}\n')
+  wf('filtered', 'name: ci\non:\n  push:\n    paths-ignore: [\'**/*.md\']\n  pull_request:\n    paths-ignore: [\'**/*.md\']\njobs: {}\n')
+  wf('manual', 'name: ci\non:\n  workflow_dispatch:\njobs: {}\n')
+  wf('inline', 'name: ci\non: [push, pull_request]\njobs: {}\n')
+  plain(sb, 'nowf')
+  const before = readFileSync(bad, 'utf8')
+  const r = sb.ownerCall(k, 'org_reconcile', {apply: true})
+  assert.equal(st(rec(r, 'nofilter'), 'ci_report_filter'), 'missing')
+  assert.match(rec(r, 'nofilter').requirements.find(q => q.id === 'ci_report_filter').reason, /paths-ignore/)
+  assert.equal(st(rec(r, 'inline'), 'ci_report_filter'), 'missing')
+  for (const n of ['filtered', 'manual', 'nowf']) assert.equal(st(rec(r, n), 'ci_report_filter'), 'ok', n)
+  assert.equal(readFileSync(bad, 'utf8'), before, 'workflows are never edited')
+  assert.equal(rec(r, 'nofilter').requirements.find(q => q.id === 'ci_report_filter').repairable, false)
+})
+
+test('doctrine 1.1.0 lists ci_report_filter with its template and no repair', () => {
+  assert.equal(D.version, '1.1.0')
+  const q = D.requirements.find(r => r.id === 'ci_report_filter')
+  assert.equal(q.repair, null)
+  assert.match(D.templates['ci-report-only-filter.md'], /paths-ignore/)
+  assert.match(D.templates['ci-report-only-filter.md'], /v1\.1\.0/)
 })
