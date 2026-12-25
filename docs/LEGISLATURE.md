@@ -145,6 +145,8 @@ Only major and extraordinary results are published to the shared channel (`mrm`,
 | `legislature_attendance` | any | Participation rates and missed obligations by cause (default last 24 h) |
 | `legislature_inbox` | project | Your notifications after a cursor |
 | `legislature_verify` | owner | Hash-chain check |
+| `legislature_analytics` | any | Read-only analytics (section 13) |
+| `legislature_implemented` | owner or proposer | Append an implementation record for a passed decision (section 13) |
 
 CLI: the generic JSON form, for example `mr legislature_agenda` or `mr legislature_ballot '{"rep_session":"s-1","session":"2026-12-23T14:15Z/mini","item":"2026-12-23T14:15Z/mini#1","choice":"yes"}'`. All non-owner ops are MCP tools.
 
@@ -175,3 +177,11 @@ This section describes implemented behavior; it does not change the Constitution
 - **What it never does.** It never ballots (a ballot is a judgement call; sessions with items are recorded as unmet), never registers or impersonates a session, never acts for another project, never backdates.
 - **Constitutional gap (documented, not worked around).** Section 2 requires `rep_session` to be a live, non-keeper AI session of the project, and the service and keepers cannot acknowledge. A scheduled task has no such session, so it cannot honestly acknowledge on its own. The tool therefore acknowledges only when a live AI session passes its own session id (`--rep-session ID` or `MRM_REP_SESSION`). With no id it files nothing, prints `attendance: obligation-unmet` with a `needs_ai_session` note, and exits 3. Closing this gap fully needs an owner decision on what may count as a representative; the tool does not decide that.
 - Use: `node tools/representative.mjs --rep-session <live session id> [--dry-run]`.
+
+## 13. Analytics and implementation verification
+
+`legislature_analytics {days?}` (default 7, max 90; CLI `mr legislature-analytics [--days N]`) reads the chain and never writes. Owner: all seats and proposals. A project: its own seat row plus aggregates; other authors are hidden, and implementation evidence text is shown only to the owner and the proposing project.
+
+- **Seats:** `sessions_on_roster`, `present`, `missed`, `attendance_pct` (null when there were no seats), `missed_by_cause` (inferred, from the missed records), `explained_by_cause` (the latest documented `legislature_explain` cause per miss), `unexplained`, `current_streak` (consecutive present or missed sessions at the end of the window), `last_present_at` and `last_present_session`. Only held and closed sessions count.
+- **Proposals** filed in the window: `status` (`proposed`, `deliberation`, `ballot`, then the recorded outcome `passed`, `failed`, `blocked` or `lapsed`), `lifecycle` timestamps, `votes` (yes/no/abstain/missing), `turnout` (ballots cast over roster heads) and the threshold result. The record has no withdrawn state.
+- **Implementation:** decisions are advisory. `legislature_implemented {proposal, evidence}` (owner, or the proposer) appends one `implementation` record (evidence up to 1000 characters, at most 5 per decision) for a passed decision. A passed decision with such a record is `verified` (a recorded claim, not proof); without one it is `unverified`. Escalation motions and amendment stage 1 are `not_applicable`.
