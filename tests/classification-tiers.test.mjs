@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {DatabaseSync} from 'node:sqlite'
 import {sandbox} from './helpers/sandbox.mjs'
 import {OPS, mcpTools} from '../lib/ops.mjs'
-import {resolveTier, normalizeTiers, workFloor} from '../lib/tiers.mjs'
+import {resolveTier, normalizeTiers, workFloor, tierPatternHealth, tierHealthView, tierHealthMarkdown} from '../lib/tiers.mjs'
 import {BASIS_FIELDS} from '../lib/basis.mjs'
 import * as M from '../lib/mrlan.mjs'
 import {defaultConfig} from '../lib/config.mjs'
@@ -216,4 +216,31 @@ test('workqueue: no op can write or lower a classification below the floor (work
     assert.ok(w.strict.code('work_update', {id: it.id, classification: 'L0'}), 'classification is not an updatable field')
     assert.equal(w.strict.call('work_list', {}).items.find(x => x.id === it.id).classification, 'L4')
   } finally { await w.sb.cleanup() }
+})
+
+test('tier pattern health reports every strict/elevated pattern that matches no registered project', () => {
+  const rows = [{id: 'alpha-1', root: '/w/Alpha-Folder'}, {id: 'beta', root: '/w/beta', remote: 'https://h/x/gamma-repo.git'}]
+  const h = tierPatternHealth({classification_tiers: {strict: ['alpha*', 'oldcodename*'], elevated: ['alpha-folder', 'gamma-repo', 'nomatch']}}, rows)
+  assert.deepEqual(h.unmatched, [{tier: 'strict', pattern: 'oldcodename*'}, {tier: 'elevated', pattern: 'nomatch'}])
+  assert.equal(h.unmatched_count, 2); assert.match(h.warning, /^WARNING: 2 /)
+  assert.deepEqual(tierHealthView(h, false), {unmatched_count: 2, warning: h.warning})
+  assert.equal(tierHealthView(h, true), h)
+  assert.ok(!tierHealthMarkdown(h).includes('oldcodename'))
+  const ok = tierPatternHealth({classification_tiers: {strict: ['alpha*']}}, rows)
+  assert.equal(ok.unmatched_count, 0); assert.equal(ok.warning, null); assert.equal(tierHealthMarkdown(ok), '')
+  assert.equal(tierPatternHealth({}, []).unmatched_count, 0)
+  assert.equal(tierPatternHealth({classification_tiers: {strict: ['x']}}, []).unmatched_count, 1)
+})
+
+test('health and classification_tiers surface dead patterns: owner sees the pattern, others only a count', async () => {
+  const sb = await sandbox({tag: 'mr-tier-', disclosure: 'public', config: {classification_tiers: {strict: ['deadpattern*'], elevated: []}}})
+  try {
+    const core = sb.core(); sb.hour(0)
+    const p = sb.project(core, 'alpha')
+    const oh = core.handle(sb.owner, 'health', {})
+    assert.deepEqual(oh.tier_patterns.unmatched, [{tier: 'strict', pattern: 'deadpattern*'}])
+    const ph = p.call('health')
+    assert.equal(ph.tier_patterns.unmatched_count, 1); assert.ok(!JSON.stringify(ph).includes('deadpattern'))
+    assert.deepEqual(core.handle(sb.owner, 'classification_tiers', {}).pattern_health.unmatched.length, 1)
+  } finally { await sb.cleanup() }
 })
