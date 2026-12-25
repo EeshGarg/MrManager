@@ -4,8 +4,13 @@ name: linux
 on:
   push:
     branches: [main, 'release/**']
+    paths-ignore: ['**/*.md', 'reports/**', 'competitors/**', 'docs/**']
   pull_request:
+    paths-ignore: ['**/*.md', 'reports/**', 'competitors/**', 'docs/**']
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:

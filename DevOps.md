@@ -22,6 +22,16 @@ While a suite runs, the session moves on to independent work.
 4. The coordinator must have at least 2 GiB of RAM free before sending. The dispatcher refuses otherwise.
 5. Precision only inside 08:00–22:00 America/Detroit, bounded workloads only. Never wake it.
 
+## Local CI fallback (Actions unavailable or over budget)
+
+`.github/workflows/linux.yml` skips report-only changes (`paths-ignore`) and cancels superseded runs. When Actions cannot run (spending limit, outage), run the same checks without it:
+
+1. Commit the snapshot, then `& "$env:LOCALAPPDATA\Programs\MrLAN\offload-test.ps1" -Repo <repo> -Worker bessie` (steps above; RAM and schedule gates apply). This covers workflow steps 1 and 2 (Linux-specific tests and the full suite) to the extent the worker's OS runs them.
+2. Read the tail of the snapshot's `run-test.log`; record the exact result. Steps 3 to 5 (real `secret-tool` round trip, throwaway-HOME install, refusal path) need a real Linux host with a keyring; where no Linux worker exists they stay unverified and must be reported as such, never as passed.
+3. Cost check: `mr ci-usage [--days 7]` (owner) estimates runs and wall minutes per eligible repo through the authenticated `gh` CLI, and counts runs a report-only filter would have skipped. Minutes are estimates, not billed minutes. It never logs in; without `gh` it reports `gh_unavailable` or `gh_unauthenticated`.
+
+No new infrastructure is involved.
+
 ## Provisioning a missing tool (owner, local, per-user)
 
 1. Add a pinned entry (https URL, SHA-256, `verify`) to the owner-local `installers.json` (docs/TESTDEPS.md).

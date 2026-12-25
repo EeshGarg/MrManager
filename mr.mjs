@@ -35,6 +35,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr status | health | usage | refresh | version | capabilities | diagnostics
   mr register [--root .] [--provider claude|codex] [--session ID]
   mr org-reconcile [--apply] [--project DIR]   mr reconcile-ack --version X.Y.Z   (org propagation; docs/ORG-PROPAGATION.md)
+  mr ci-usage [--days 7]   (owner: GitHub Actions run/minute estimate via gh; read-only)
   mr heartbeat --session ID [--ttl S]          mr deregister --session ID
   mr beat [--session ID] [--ttl 600] [--provider claude|codex]   (one cheap call: registers the session if needed and renews its liveness; run it during real work)
   mr lease-run [--session ID] [--priority 3] [--purpose P] [--mem-mib N] [--cpu-pct N] [--disk-mib N] [--io low|med|high] [--ttl 120] [--wait 60] [--json] -- <program> [args...]
@@ -246,6 +247,7 @@ async function main() {
   if (cmd === 'checkpoint' && flags.label) return print(await op('checkpoint', {label: String(flags.label), summary: String(flags.summary ?? ''), ...(flags.next ? {next: String(flags.next)} : {})}))
   if (cmd === 'approve' && rest[0]) return print(await op('approve', {project: rest[0], ...(flags.weight ? {weight: int(flags.weight, 'weight')} : {}), ...(flags.floor ? {floor: int(flags.floor, 'floor')} : {})}))
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
+  if (cmd === 'ci-usage') return print(await op('ci_usage', flags.days ? {days: int(flags.days, 'days')} : {}))
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
