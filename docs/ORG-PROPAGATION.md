@@ -27,7 +27,7 @@ CLAUDE.md block.
 Classified projects (`reconcile.classified` plus the `strict` classification tier; id/directory-name prefix or glob) are never
 read and never written. They appear only as `classified: self-managed`. Names exist only in the owner's config.
 
-## Requirements (doctrine 1.0.0)
+## Requirements (doctrine 1.1.0)
 
 | id | check | safe repair |
 |---|---|---|
@@ -40,6 +40,7 @@ read and never written. They appear only as `classified: self-managed`. Names ex
 | `org_directives` | `<!-- mrmanager:org-directives v=X -->` block in CLAUDE.md | create the file with only the block, append the block, or rewrite only the text between the markers |
 | `org_directives_parent` | same, in the session start folder of a nested layout | same |
 | `mcp_server` | `.mcp.json` defines `mrmanager` and project settings enable it | none: report only; settings are never edited |
+| `ci_report_filter` | every `.github/workflows` file triggered by push or pull_request has `paths-ignore` or `paths` | none: report only; workflows are never edited (template: `org/templates/ci-report-only-filter.md`) |
 
 Unbalanced/duplicate markers or a block newer than this MrManager are `blocked`, never rewritten.
 
