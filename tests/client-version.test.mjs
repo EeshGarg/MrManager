@@ -9,6 +9,7 @@ import {sandbox, REPO} from './helpers/sandbox.mjs'
 import {OPS, mcpTools, mcpEligible} from '../lib/ops.mjs'
 import {VERSION} from '../lib/paths.mjs'
 import {writeSecret} from '../lib/secrets.mjs'
+process.env.MR_SECRET_BACKEND = 'file'   // client-side secret store: plain files, sandbox only
 import {cmpVersion, staleMarkdown, staleClients, staleServerNote} from '../lib/clientver.mjs'
 
 const reg = (sb, core, name, extra = {}, session = 's-' + name) => {
