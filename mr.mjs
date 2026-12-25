@@ -50,7 +50,8 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr forecast | selfeval | utilization | pacing [--pool claude|codex]     mr reconcile | keepers
   mr lease_request|lease_renew|lease_release|lease_list|lease_admit '<json>'   (advisory local execution leases)
   mr compute_status | compute_storage | compute_lease|... '<json>'   (MrLAN compute pool; disabled by default)
-  mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
+  mr decisions [--state open|resolved|all]   mr decide ID --option N [--note TEXT]   mr briefing --now [--kind morning|evening]
+   mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr fleet-monitor [--interval 60] [--once] [--plain]     (read-only live fleet dashboard for your own console; one status probe per refresh)
   mr fleet-run --worker W --root REPO --job smoke|demo|install|test|build|validate|check     (owner only, CLI only: gates, send, run, ledger row)
@@ -246,6 +247,9 @@ async function main() {
   if (cmd === 'checkpoint' && flags.label) return print(await op('checkpoint', {label: String(flags.label), summary: String(flags.summary ?? ''), ...(flags.next ? {next: String(flags.next)} : {})}))
   if (cmd === 'approve' && rest[0]) return print(await op('approve', {project: rest[0], ...(flags.weight ? {weight: int(flags.weight, 'weight')} : {}), ...(flags.floor ? {floor: int(flags.floor, 'floor')} : {})}))
   if (cmd === 'deny' && rest[0]) return print(await op('deny', {project: rest[0]}))
+  if (cmd === 'decisions') return print(await op('decision_list', {...(flags.state ? {state: String(flags.state)} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
+  if (cmd === 'decide' && rest[0]) return print(await op('decision_resolve', {id: int(rest[0], 'id'), ...(flags.option !== undefined ? {option: int(flags.option, 'option')} : {}), ...(flags.note ? {note: String(flags.note)} : {})}))
+  if (cmd === 'briefing' && flags.now) { const r = await op('briefing_now', {...(flags.kind ? {kind: String(flags.kind)} : {})}); return console.log(r.markdown) }
   if (cmd === 'org-reconcile') return print(await op('org_reconcile', {...(flags.apply ? {apply: true} : {}), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (cmd === 'reconcile-ack' && flags.version) return print(await op('org_reconcile_ack', {version: String(flags.version), ...(flags.project ? {project: String(flags.project)} : {})}))
   if (OPS[cmd]) return print(await op(cmd, JSON.parse(rest[0] || '{}')))   // generic JSON form
