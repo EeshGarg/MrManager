@@ -47,7 +47,9 @@ function world({c = cfgOf(), now = at('2026-12-23T10:00:00-05:00'), free = 16 * 
   const cfg = c; for (const n of trusted) cfg.mrlan.workers[n].trusted_ip = true
   w.cfg = cfg
   w.callOp = async (name, a) => name === 'projects' ? {projects: db.prepare('SELECT id,status FROM projects').all()} : M.recordJob(db, a)
-  w.sched = C.createScheduler({db, cfg, now: () => w.T, exec: w.exec, freemem: () => w.free, totalmem: () => w.total, tierOf: id => w.tiers[id] ?? 'standard', callOp: w.callOp})
+  w.net = null; w.netCalls = 0
+  w.sched = C.createScheduler({db, cfg, now: () => w.T, exec: w.exec, freemem: () => w.free, totalmem: () => w.total, tierOf: id => w.tiers[id] ?? 'standard', callOp: w.callOp,
+    networkReady: () => { w.netCalls++; return w.net }})
   w.h = C.createHandlers({db, cfg, now: () => w.T, sched: w.sched})
   w.ctx = id => ({kind: 'project', project: id, status: 'APPROVED'})
   w.enq = (id, a = {}) => w.h.compute_enqueue(w.ctx(id), {repo_ref: 'main', job_kind: 'test', ...a}).item
@@ -397,4 +399,66 @@ test('compute_enqueue refuses projects the scheduler can never dispatch (strict;
   assert.equal(h.compute_enqueue(w.ctx('alpha'), {repo_ref: 'main', job_kind: 'test'}).ok, true, 'elevated with the opt-in may queue')
   ;({w, h} = mk({}))
   assert.equal(h.compute_enqueue(w.ctx('alpha'), {repo_ref: 'main', job_kind: 'test'}).ok, true)
+})
+
+test('network gate is off by default: dispatch never asks for readiness', async () => {
+  assert.equal(M.normalizeConfig(cfgOf()).network_gate, false)
+  assert.equal(M.normalizeConfig(cfgOf({network_gate: 'yes'})).network_gate, false, 'only literal true turns it on')
+  const w = world({workers: {bessie: 40000}}); w.on(); w.net = false
+  const it = w.enq('alpha')
+  assert.deepEqual((await w.go()).dispatched, [{id: it.id, worker: 'bessie'}])
+  assert.equal(w.netCalls, 0)
+  assert.equal(w.h.compute_autodispatch(OWNER, {}).network_gate, false)
+})
+
+test('network gate on: unknown or not-ready holds dispatch; ready lets it through; no waiting work means no probe', async () => {
+  const w = world({c: cfgOf({network_gate: true}), workers: {bessie: 40000}}); w.on()
+  assert.equal(w.h.compute_autodispatch(OWNER, {}).network_gate, true)
+  const idle = await w.go()
+  assert.equal(idle.skipped, undefined); assert.equal(w.netCalls, 0, 'nothing queued: no readiness check')
+  const it = w.enq('alpha')
+  for (const v of [null, false, undefined, 1]) {
+    w.net = v
+    const r = await w.go()
+    assert.equal(r.skipped, 'network_not_ready', String(v)); assert.equal(w.calls.length, 0); assert.equal(w.item(it.id).state, 'queued')
+  }
+  w.net = true
+  assert.deepEqual((await w.go()).dispatched, [{id: it.id, worker: 'bessie'}])
+  assert.equal(w.item(it.id).state, 'done')
+})
+
+test('network gate: the memory reserve is still checked first, and a not-yet-due item does not trigger a probe', async () => {
+  const w = world({c: cfgOf({network_gate: true}), workers: {bessie: 40000}}); w.on(); w.net = true
+  const it = w.enq('alpha')
+  w.free = 1 * GiB
+  assert.equal((await w.go()).skipped, 'local_memory_low'); assert.equal(w.netCalls, 0)
+  w.free = 16 * GiB
+  w.db.prepare('UPDATE compute_queue SET not_before=? WHERE id=?').run(w.T + 600, it.id)
+  await w.go(); assert.equal(w.netCalls, 0)
+})
+
+test('network probe: lazy, one check at a time, cached for the recheck interval, stale results are not trusted', async () => {
+  let T = 1000, runs = 0, release, pythons = []
+  const run = py => { runs++; pythons.push(py); return new Promise(r => { release = r }) }
+  const probe = C.createNetworkProbe({now: () => T, python: () => 'C:/py/python.exe', run})
+  const flush = () => new Promise(r => setImmediate(r))
+  assert.equal(probe(), null, 'no result yet'); await flush()
+  assert.equal(runs, 1); assert.deepEqual(pythons, ['C:/py/python.exe'])
+  assert.equal(probe(), null); await flush(); assert.equal(runs, 1, 'a check already running is not duplicated')
+  release(0); await flush(); await flush()
+  assert.equal(probe(), true, 'exit 0 means ready'); await flush(); assert.equal(runs, 1, 'cached')
+  T += C.NETWORK_RECHECK_S
+  assert.equal(probe(), true, 'old result served while the recheck runs'); await flush(); assert.equal(runs, 2)
+  release(1); await flush(); await flush()
+  assert.equal(probe(), false, 'exit 1 means wait')
+  T += C.NETWORK_RECHECK_S; probe(); await flush(); release(7); await flush(); await flush()
+  assert.equal(probe(), false, 'any other exit is not ready')
+  T += C.NETWORK_RECHECK_S; probe(); await flush()
+  T += C.NETWORK_STALE_S + 1
+  assert.equal(probe(), null, 'a stale result is unknown while a check hangs')
+  // a failing runner is unknown, never ready
+  let T2 = 0
+  const bad = C.createNetworkProbe({now: () => T2, run: () => Promise.reject(new Error('spawn failed'))})
+  bad(); await flush(); await flush()
+  assert.equal(bad(), null)
 })

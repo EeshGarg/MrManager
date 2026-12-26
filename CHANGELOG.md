@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- New (compute scheduler, opt-in, default off): `mrlan.network_gate: true` holds automatic dispatch until Rapid Auto VPN's `ravpn ready` reports the network ready. Unknown, a timeout or an error means wait (`skipped: 'network_not_ready'`). The check is lazy: it runs only when a job is due, at most one at a time, and is cached for 60 s and stale after 180 s. `compute_autodispatch` reports `network_gate`. Tests in `tests/compute-scheduler.test.mjs`; docs in `docs/MRLAN.md`.
+
 ## 0.18.2 - 2026-12-25
 - Fix (CLI): the 0.18.1 blockers rollup command was shadowed by the existing `mr blockers` (work_blockers) and could not be reached. It is now `mr blockers-rollup [--json] [--max-age S]`; `mr blockers` is unchanged.
 
