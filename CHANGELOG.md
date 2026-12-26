@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.3 - 2026-12-26
 - New (compute scheduler, opt-in, default off): `mrlan.network_gate: true` holds automatic dispatch until Rapid Auto VPN's `ravpn ready` reports the network ready. Unknown, a timeout or an error means wait (`skipped: 'network_not_ready'`). The check is lazy: it runs only when a job is due, at most one at a time, and is cached for 60 s and stale after 180 s. `compute_autodispatch` reports `network_gate`. Tests in `tests/compute-scheduler.test.mjs`; docs in `docs/MRLAN.md`.
 
 ## 0.18.2 - 2026-12-25
