@@ -127,8 +127,15 @@ export function recipeFor(rootIn, testFile, {env = process.env, nodeVersion = pr
 export const testId = file => toPosix(file).replace(/^\.\//, '').replace(/[^A-Za-z0-9._-]/g, '_')
 export const recordPath = (root, file) => join(root, CACHE_DIR, testId(file) + '.json')
 export function readRecord(root, file) { try { return JSON.parse(readFileSync(recordPath(root, file), 'utf8')) } catch { return null } }
-// A cached pass is reusable only with a non-null hash equal to the stored one, under this schema.
-export const reusable = (rec, input_hash) => !!(input_hash && rec && rec.schema === SCHEMA && rec.result === 'pass' && rec.input_hash === input_hash)
+// A cached pass is reusable only with a non-null hash equal to the stored one, under this schema, and while it is younger than
+// maxAgeS. Wall-clock time is an input the hash cannot see (a fixture that reads the real clock can pass one day and fail the next
+// with identical inputs), so every pass expires. An unparseable or future timestamp is not trusted.
+export const DEFAULT_MAX_AGE_S = 24 * 3600
+export function reusable(rec, input_hash, {now = Date.now(), maxAgeS = DEFAULT_MAX_AGE_S} = {}) {
+  if (!(input_hash && rec && rec.schema === SCHEMA && rec.result === 'pass' && rec.input_hash === input_hash)) return false
+  const t = Date.parse(rec.timestamp)
+  return Number.isFinite(t) && t <= now + 60000 && now - t < maxAgeS * 1000
+}
 
 export function writeRecord(root, file, rec) {
   mkdirSync(join(root, CACHE_DIR), {recursive: true})
@@ -138,20 +145,22 @@ export function writeRecord(root, file, rec) {
 }
 
 function parseArgs(argv) {
-  const o = {dry: false, force: false, minFreeGiB: 1.5, root: '.', files: []}
+  const o = {dry: false, force: false, minFreeGiB: 1.5, maxAgeH: DEFAULT_MAX_AGE_S / 3600, root: '.', files: []}
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === '--dry') o.dry = true
     else if (a === '--force') o.force = true
     else if (a === '--min-free-gib') o.minFreeGiB = Number(argv[++i])
     else if (a === '--root') o.root = argv[++i]
+    else if (a === '--max-age-h') o.maxAgeH = Number(argv[++i])
     else o.files.push(a)
   }
   if (!Number.isFinite(o.minFreeGiB) || o.minFreeGiB < 0) throw new Error('--min-free-gib must be a non-negative number')
+  if (!Number.isFinite(o.maxAgeH) || o.maxAgeH <= 0 || o.maxAgeH > 168) throw new Error('--max-age-h must be more than 0 and at most 168')
   return o
 }
 
-export function main(argv = process.argv.slice(2), {log = console.log, free = freemem, run} = {}) {
+export function main(argv = process.argv.slice(2), {log = console.log, free = freemem, run, now = Date.now} = {}) {
   const o = parseArgs(argv), root = resolve(o.root)
   const files = o.files.length ? o.files : readdirSync(join(root, 'tests')).filter(n => n.endsWith('.test.mjs')).sort().map(n => 'tests/' + n)
   run ??= f => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--test', '--test-concurrency=1', f], {cwd: root, stdio: 'inherit'}).status
@@ -159,15 +168,17 @@ export function main(argv = process.argv.slice(2), {log = console.log, free = fr
   for (const f of files) {
     const {recipe, input_hash, reason} = recipeFor(root, f)
     const rec = readRecord(root, f)
-    if (!o.force && reusable(rec, input_hash)) { counts.cached++; log(`CACHED  ${f} (pass at ${rec.timestamp})`); continue }
-    const why = !input_hash ? 'unhashable: ' + reason : !rec ? 'no record' : rec.result !== 'pass' ? 'last result ' + rec.result : o.force ? 'forced' : 'inputs changed'
+    const age = {now: now(), maxAgeS: o.maxAgeH * 3600}
+    if (!o.force && reusable(rec, input_hash, age)) { counts.cached++; log(`CACHED  ${f} (pass at ${rec.timestamp})`); continue }
+    const why = !input_hash ? 'unhashable: ' + reason : !rec ? 'no record' : rec.result !== 'pass' ? 'last result ' + rec.result : o.force ? 'forced'
+      : rec.input_hash === input_hash ? `pass expired (older than ${o.maxAgeH} h)` : 'inputs changed'
     if (o.dry) { counts.would_run++; log(`RUN     ${f} (${why})`); continue }
     if (free() / 2 ** 30 < o.minFreeGiB) { counts.wait++; log(`WAIT    ${f} (free RAM ${(free() / 2 ** 30).toFixed(2)} GiB < ${o.minFreeGiB})`); continue }
     log(`RUN     ${f} (${why})`)
     const t0 = Date.now(), status = run(f), ok = status === 0
     const duration_s = Math.round((Date.now() - t0) / 10) / 100
     // A run is recorded only with a real hash: an unhashable file always runs again next time.
-    if (input_hash) writeRecord(root, f, {schema: SCHEMA, test_id: testId(f), input_hash, recipe, result: ok ? 'pass' : 'fail', duration_s, timestamp: new Date().toISOString().replace(/\.\d+Z$/, 'Z')})
+    if (input_hash) writeRecord(root, f, {schema: SCHEMA, test_id: testId(f), input_hash, recipe, result: ok ? 'pass' : 'fail', duration_s, timestamp: new Date(now()).toISOString().replace(/\.\d+Z$/, 'Z')})
     counts[ok ? 'pass' : 'fail']++
     log(`${ok ? 'PASS' : 'FAIL'}    ${f} (${duration_s} s)`)
   }

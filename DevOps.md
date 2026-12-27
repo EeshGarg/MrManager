@@ -14,7 +14,7 @@ Operational procedures for MrManager. AGENTS.md sets the rules; this file says h
   inputs hash to a recorded pass (format `rapidfire.testcache/1`, records in the ignored `.testcache/`). Inputs: the file,
   its imports traced transitively, scripts and repo paths it names, `package.json` and lockfiles, the Node version and the
   environment variables read (hashed). Anything untraceable means no hash, so the file runs. A file is not started under
-  1.5 GiB free RAM (WAIT). A cached pass is local evidence only: a release still needs a full suite.
+  1.5 GiB free RAM (WAIT). Every pass expires after 24 h (`--max-age-h`), because the hash cannot see wall-clock time. A cached pass is local evidence only: a release still needs a full suite.
 
 ## Offloading verification to a worker
 

@@ -62,14 +62,36 @@ test('fail closed: an unresolved import or an untraceable dynamic import gives n
   } finally { r.done() }
 })
 
-test('reusable only for a pass with a matching non-null hash under this schema', () => {
-  const rec = {schema: SCHEMA, result: 'pass', input_hash: 'h'}
-  assert.equal(reusable(rec, 'h'), true)
-  assert.equal(reusable(rec, null), false)
-  assert.equal(reusable({...rec, input_hash: null}, null), false)
-  assert.equal(reusable({...rec, result: 'fail'}, 'h'), false)
-  assert.equal(reusable({...rec, schema: 'other/1'}, 'h'), false)
-  assert.equal(reusable(null, 'h'), false)
+test('reusable only for a fresh pass with a matching non-null hash under this schema', () => {
+  const now = Date.parse('2026-12-27T12:00:00Z'), at = h => new Date(now - h * 3600e3).toISOString()
+  const rec = {schema: SCHEMA, result: 'pass', input_hash: 'h', timestamp: at(1)}
+  assert.equal(reusable(rec, 'h', {now}), true)
+  assert.equal(reusable(rec, null, {now}), false)
+  assert.equal(reusable({...rec, input_hash: null}, null, {now}), false)
+  assert.equal(reusable({...rec, result: 'fail'}, 'h', {now}), false)
+  assert.equal(reusable({...rec, schema: 'other/1'}, 'h', {now}), false)
+  assert.equal(reusable(null, 'h', {now}), false)
+  // Wall-clock time is an input the hash cannot see: every pass expires (default 24 h).
+  assert.equal(reusable({...rec, timestamp: at(25)}, 'h', {now}), false, 'expired after 24 h')
+  assert.equal(reusable({...rec, timestamp: at(25)}, 'h', {now, maxAgeS: 48 * 3600}), true, 'a longer window can be chosen')
+  assert.equal(reusable({...rec, timestamp: 'garbage'}, 'h', {now}), false, 'unparseable time is not trusted')
+  assert.equal(reusable({...rec, timestamp: undefined}, 'h', {now}), false)
+  assert.equal(reusable({...rec, timestamp: at(-2)}, 'h', {now}), false, 'a future timestamp is not trusted')
+})
+
+test('main: an expired pass with unchanged inputs runs again', () => {
+  const r = repo(BASE)
+  try {
+    const runs = [], lines = []
+    let t = Date.parse('2026-12-27T00:00:00Z')
+    const go = () => main(['--root', r.root, 'tests/a.test.mjs'], {log: l => lines.push(l), free: () => 8 * 2 ** 30, run: f => { runs.push(f); return 0 }, now: () => t})
+    go(); t += 3600e3; go()
+    assert.equal(runs.length, 1, 'fresh pass reused')
+    t += 24 * 3600e3; go()
+    assert.equal(runs.length, 2, 'expired pass reruns')
+    assert.ok(lines.some(l => /pass expired/.test(l)), lines.join('\n'))
+    assert.throws(() => main(['--root', r.root, '--max-age-h', '0', 'tests/a.test.mjs'], {log: () => {}}), /max-age-h/)
+  } finally { r.done() }
 })
 
 test('main: run once, then skip while unchanged; rerun after an edit; WAIT below the RAM floor; failures are never reused', () => {
