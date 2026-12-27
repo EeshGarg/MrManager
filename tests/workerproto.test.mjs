@@ -5,7 +5,7 @@ import {normalizeCaps, matchRequires, compareVersions, checkAdapter, createMockA
 
 const goodCaps = {schema: 1, os: {family: 'linux'}, arch: 'x86_64', cpu: {logical_threads: 8}, ram_mb: {total: 16000, available: 9000},
   disk_mb: {work_free: 40000}, gpu: [], toolchains: {node: '24.1.0', python: '3.12.4', 'bad name': '1', cargo: 'not-a-version'},
-  app_control: {executable_run_ok: true}, admin: false, hostname: 'should-be-dropped'}
+  app_control: {executable_run_ok: true}, admin: false, admin_paths: [], hostname: 'should-be-dropped'}
 
 test('normalizeCaps keeps valid claims, drops unknown fields and invalid toolchain entries', () => {
   const c = normalizeCaps(goodCaps)
@@ -60,7 +60,7 @@ test('mock adapter conforms to the adapter contract and follows its script deter
 
 test('checkArchiveEntries rejects traversal, absolute and drive paths, escaping symlinks, special files and caps', () => {
   assert.deepEqual(checkArchiveEntries([{path: 'src/a.mjs', type: 'file', size: 10}, {path: 'src', type: 'dir'},
-    {path: 'src/link', type: 'symlink', target: 'a.mjs'}, {path: 'a/b/up', type: 'symlink', target: '../../top.txt'}]), {ok: true, problems: []})
+    {path: 'src/link', type: 'symlink', target: 'a.mjs'}, {path: 'a/b/up', type: 'symlink', target: '../../top.txt'}]), {ok: true, problems: [], strip_mode: []})
   const reasons = es => checkArchiveEntries(es).problems.map(p => p.reason)
   assert.deepEqual(reasons([{path: '../x', type: 'file', size: 1}]), ['unsafe_path'])
   assert.deepEqual(reasons([{path: '/etc/passwd', type: 'file', size: 1}]), ['unsafe_path'])
@@ -101,4 +101,42 @@ test('nextHealth quarantines on repeated infra failures or host-key change; only
 test('skewAction: warn past 2 minutes, drain past 5, and unknown skew drains', () => {
   assert.equal(skewAction(1000), 'ok'); assert.equal(skewAction(-130000), 'warn'); assert.equal(skewAction(400000), 'drain')
   assert.equal(skewAction(null), 'drain'); assert.equal(skewAction(NaN), 'drain')
+})
+
+test('admin fails closed: missing admin or any admin path means admin; paths are reported', () => {
+  assert.equal(normalizeCaps({...goodCaps, admin: undefined}).admin, true)
+  const g = normalizeCaps({...goodCaps, admin: false, admin_paths: ['group_docker', 'group_docker', 'made_up']})
+  assert.equal(g.admin, true); assert.deepEqual(g.admin_paths, ['group_docker'])
+  assert.equal(normalizeCaps(goodCaps).admin, false)
+})
+
+test('app-control failure reason, model class and GPU unknowns', () => {
+  const c = normalizeCaps({...goodCaps, app_control: {executable_run_ok: false, reason: 'noexec'}, cpu: {logical_threads: 4, model_class: 'x86-64-v3'}})
+  assert.equal(c.app_control_reason, 'noexec'); assert.equal(c.model_class, 'x86-64-v3')
+  assert.equal(normalizeCaps({...goodCaps, app_control: {executable_run_ok: false, reason: 'cosmic rays'}}).app_control_reason, null)
+  assert.deepEqual(matchRequires(c, {min_model_class: 'x86-64-v2'}).unmet, ['app_control'])
+  const ok = normalizeCaps({...goodCaps, cpu: {logical_threads: 4, model_class: 'x86-64-v2'}})
+  assert.deepEqual(matchRequires(ok, {min_model_class: 'x86-64-v3'}).unmet, ['model_class'])
+  assert.deepEqual(matchRequires(normalizeCaps({...goodCaps, cpu: {model_class: 'armv8'}}), {min_model_class: 'x86-64-v1'}).unmet, ['model_class'])
+  assert.deepEqual(matchRequires(normalizeCaps({...goodCaps, gpu: [{vram_mb: null, driver: 'i915'}]}), {gpu_vram_mb: 1}).unmet, ['gpu'])
+})
+
+test('privileged jobs need a per-job disposable VM with root inside; host admin still bars the worker', () => {
+  const vm = normalizeCaps({...goodCaps, sandbox: {kind: 'vm', per_job: true, root_inside: true}})
+  assert.deepEqual(matchRequires(vm, {privileged_in_sandbox: true}), {eligible: true, unmet: []})
+  assert.deepEqual(matchRequires(normalizeCaps({...goodCaps, sandbox: {kind: 'vm', per_job: false, root_inside: true}}), {privileged_in_sandbox: true}).unmet, ['sandbox'])
+  assert.deepEqual(matchRequires(normalizeCaps({...goodCaps, sandbox: {kind: 'podman-rootless', per_job: true, root_inside: true}}), {privileged_in_sandbox: true}).unmet, ['sandbox'])
+  assert.ok(matchRequires(normalizeCaps({...goodCaps, admin_paths: ['euid0'], sandbox: {kind: 'vm', per_job: true, root_inside: true}}), {privileged_in_sandbox: true}).unmet.includes('admin_agent'))
+})
+
+test('archives: writing through a symlink, hardlinks and setuid bits', () => {
+  const reasons = es => checkArchiveEntries(es).problems.map(p => p.reason)
+  // each link alone stays inside the root, but the chain escapes: d/l2 -> '..' (root), then d/l2/l3 -> '..' (outside)
+  assert.deepEqual(reasons([{path: 'd', type: 'dir'}, {path: 'd/l2', type: 'symlink', target: '..'}, {path: 'd/l2/l3', type: 'symlink', target: '..'}]), ['path_through_symlink'])
+  assert.deepEqual(reasons([{path: 'lnk', type: 'symlink', target: 'sub'}, {path: 'LNK/x', type: 'file', size: 1}]), ['path_through_symlink'])
+  assert.deepEqual(reasons([{path: 'a', type: 'file', size: 1}, {path: 'h', type: 'hardlink', target: 'a'}]), [])
+  assert.deepEqual(reasons([{path: 'h', type: 'hardlink', target: '../etc/shadow'}]), ['hardlink_escapes'])
+  assert.deepEqual(reasons([{path: 'h', type: 'hardlink', target: 'not-in-archive'}]), ['hardlink_escapes'])
+  const r = checkArchiveEntries([{path: 'bin/x', type: 'file', size: 1, mode: 0o4755}, {path: 'y', type: 'file', size: 1, mode: 0o644}])
+  assert.equal(r.ok, true); assert.deepEqual(r.strip_mode, ['bin/x'])
 })
