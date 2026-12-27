@@ -209,7 +209,7 @@ async function main() {
     const B = await import('./lib/leaserun.mjs'), {createHash} = await import('node:crypto')
     const provider = flags.provider ?? 'claude'
     // Stable per worktree so repeated beats renew one session instead of creating many.
-    const session = String(flags.session ?? process.env.MRM_REP_SESSION ?? cli-+provider+-+createHash('sha256').update(root).digest('hex').slice(0, 12))
+    const session = String(flags.session ?? process.env.MRM_REP_SESSION ?? 'cli-' + provider + '-' + createHash('sha256').update(root).digest('hex').slice(0, 12))
     const heartbeat = (s, ttl_s) => op('heartbeat', {session: s, ttl_s})
     const register = s => registerHere(paths, {root, provider, session: s, client: 'cli'})
     if (cmd === 'beat') {

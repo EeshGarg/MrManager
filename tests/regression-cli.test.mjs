@@ -39,3 +39,16 @@ test('CLI works from a path containing spaces with quoted multi-word arguments',
     assert.ok(!/is not recognized/.test(r.stderr), r.stderr)
   } finally { rmSync(root, {recursive: true, force: true, maxRetries: 5}) }
 })
+
+test('mr beat / lease-run: the default session id is built without a crash (regression: unquoted cli- prefix)', {timeout: 60000}, () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-beat-'))
+  try {
+    const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file'}
+    delete env.MRM_REP_SESSION
+    // No program after `--`: the session id is computed first, then the usage error exits 2. Before the fix this was E_INTERNAL "cli is not defined".
+    const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, '..', 'mr.mjs'), 'lease-run'], {cwd: root, env, encoding: 'utf8', timeout: 30000})
+    assert.ok(!/is not defined|E_INTERNAL/.test(r.stdout + r.stderr), r.stdout + r.stderr)
+    assert.equal(r.status, 2, r.stdout + r.stderr)
+    assert.match(r.stderr, /usage: mr lease-run/)
+  } finally { rmSync(root, {recursive: true, force: true, maxRetries: 5}) }
+})

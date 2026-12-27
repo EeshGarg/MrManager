@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.18.3 - 2026-12-26
+## 0.18.3 - 2026-12-27
+- Fix (CLI): `mr beat` and `mr lease-run` failed with E_INTERNAL "cli is not defined" whenever no `--session` (or `MRM_REP_SESSION`) was given: the default session id lost its string quotes. Regression test in `tests/regression-cli.test.mjs`.
+- Fix (client): a request the daemon accepts but does not answer in time is now reported as "daemon did not answer <op> within N s" (`E_UNAVAILABLE`, `timed_out`), not "daemon not reachable", and is not repeated on the fallback port. Ops that walk every repository or call `gh` (`org_reconcile`, `org_reconcile_ack`, `repo_health`, `ci_usage`, `blockers_rollup`) get a longer default timeout. Tests in `tests/client-timeout.test.mjs`.
 - New (compute scheduler, opt-in, default off): `mrlan.network_gate: true` holds automatic dispatch until Rapid Auto VPN's `ravpn ready` reports the network ready. Unknown, a timeout or an error means wait (`skipped: 'network_not_ready'`). The check is lazy: it runs only when a job is due, at most one at a time, and is cached for 60 s and stale after 180 s. `compute_autodispatch` reports `network_gate`. Tests in `tests/compute-scheduler.test.mjs`; docs in `docs/MRLAN.md`.
 
 ## 0.18.2 - 2026-12-25
