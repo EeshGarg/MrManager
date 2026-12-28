@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.18.5 - 2026-12-28
+- Fix (compute scheduler, safety): automatic dispatch no longer sends a project whose `max_classification` is L2 or above, even to an L2 worker. That matches docs/MRLAN.md ("L2+ is never dispatched automatically") and the owner's rule against auto-dispatching classified repositories. Manual sends are unchanged. Automatic dispatch was and stays off by default, so no job had gone out under the old rule. Test in `tests/compute-scheduler.test.mjs`.
+- Change (org propagation): the `org_directives` requirement is also met by a current block in the untracked `CLAUDE.local.md`, which sessions read too, so public repositories can keep it out of tracked files. Repair still targets `CLAUDE.md` and only with `--apply`. Test in `tests/org-propagation.test.mjs`.
+
 ## 0.18.4 - 2026-12-28
 - New (browser hold): per-project, expiring, owner-only exemptions from the global browser hold (`browser_hold_exempt_set {project, on, reason, ttl_s?}`; default 24 h, max 7 d). The global hold stays on for every other project, and the one-browser and no-fresh-profile rules still apply. Switching the hold on, an authentication-breaker trip, or a breaker restored open at startup revokes every exemption; a new exemption is refused while the breaker is not closed. `browser_hold` and `status` list exemptions; `browser_hold` reports `held_for_caller`. Schema 13 adds the `browser_hold_exempt` table (a backup is taken before migration). Tests in `tests/leases.test.mjs` and `tests/incident-wiring.test.mjs`; docs in `docs/LEASES.md`.
 

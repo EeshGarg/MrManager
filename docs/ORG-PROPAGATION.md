@@ -37,7 +37,7 @@ read and never written. They appear only as `classified: self-managed`. Names ex
 | `reporting_md` | `reports/REPORTING.md` (filename format; Done/Tests/Blockers/Next recommended, at least two required) | create or update only if it carries the managed marker; a project-owned file is never overwritten |
 | `competitors_dir` | `competitors/` | create |
 | `testdeps` | `.mrm/testdeps.json` valid (`mrm-testdeps/1`, docs/TESTDEPS.md) | scaffold a stub only if absent; an invalid existing file is `blocked` and left alone |
-| `org_directives` | `<!-- mrmanager:org-directives v=X -->` block in CLAUDE.md | create the file with only the block, append the block, or rewrite only the text between the markers |
+| `org_directives` | `<!-- mrmanager:org-directives v=X -->` block in CLAUDE.md, or a current block in the untracked CLAUDE.local.md (for public repos that keep internal process text out of tracked files) | create the file with only the block, append the block, or rewrite only the text between the markers |
 | `org_directives_parent` | same, in the session start folder of a nested layout | same |
 | `mcp_server` | `.mcp.json` defines `mrmanager` and project settings enable it | none: report only; settings are never edited |
 | `ci_report_filter` | every `.github/workflows` file triggered by push or pull_request has `paths-ignore` or `paths` | none: report only; workflows are never edited (template: `org/templates/ci-report-only-filter.md`) |

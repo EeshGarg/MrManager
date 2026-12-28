@@ -110,13 +110,16 @@ test('opt-out project and untrusted job kinds are never dispatched; callers cann
 })
 const codeOf = fn => { try { fn(); return null } catch (e) { return e.code ?? 'THROWN:' + e.message } }
 
-test('classification gate: an L2 project never goes to an L1 worker, but can go to an L2 worker', async () => {
+test('classification gate: an L2 project is never dispatched automatically, not even to an L2 worker; L1 still goes', async () => {
   let w = world({workers: {bessie: 40000}}); w.on()
   const s = w.enq('sens')
   assert.equal((await w.go()).dispatched.length, 0); assert.equal(w.item(s.id).state, 'queued'); assert.equal(w.calls.length, 0)
   w = world({workers: {bessie: 40000, precision: 40000}}); w.on()
   const s2 = w.enq('sens')
-  assert.deepEqual((await w.go()).dispatched, [{id: s2.id, worker: 'precision'}])
+  assert.equal((await w.go()).dispatched.length, 0); assert.equal(w.item(s2.id).state, 'queued')
+  assert.ok(!w.calls.some(c => c.kind === 'send' || c.kind === 'run'), 'nothing of an L2 project is transferred')
+  const a = w.enq('alpha')
+  assert.equal((await w.go()).dispatched.find(d => d.id === a.id)?.id, a.id)
 })
 
 test('precision is not used at 03:00 or inside the stop margin, and is used at 08:05', async () => {

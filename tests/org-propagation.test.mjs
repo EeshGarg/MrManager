@@ -311,3 +311,21 @@ test('doctrine 1.1.0 lists ci_report_filter with its template and no repair', ()
   assert.match(D.templates['ci-report-only-filter.md'], /paths-ignore/)
   assert.match(D.templates['ci-report-only-filter.md'], /v1\.1\.0/)
 })
+
+wrap('a current block in the untracked CLAUDE.local.md satisfies the CLAUDE.md requirement; tracked CLAUDE.md is left alone', async sb => {
+  const core = sb.core(); sb.hour(0)
+  const d = sb.project(core, 'alpha').dir
+  writeFileSync(join(d, 'CLAUDE.md'), '# Public\n'); commit(sb, d)
+  sb.ownerCall(core, 'org_reconcile', {apply: true})
+  const withBlock = readFileSync(join(d, 'CLAUDE.md'), 'utf8')
+  assert.ok(withBlock.includes(`v=${D.version}`))
+  writeFileSync(join(d, 'CLAUDE.local.md'), withBlock.replace('# Public\n', '# Local\n'))
+  writeFileSync(join(d, 'CLAUDE.md'), '# Public\n'); commit(sb, d)
+  const q = rec(sb.ownerCall(core, 'org_reconcile'), 'alpha').requirements.find(x => x.id === 'org_directives')
+  assert.equal(q.state, 'ok'); assert.match(q.reason, /CLAUDE\.local\.md/)
+  sb.ownerCall(core, 'org_reconcile', {apply: true})
+  assert.equal(readFileSync(join(d, 'CLAUDE.md'), 'utf8'), '# Public\n', 'tracked file not rewritten')
+  // an outdated local block does not count: the requirement falls back to CLAUDE.md
+  writeFileSync(join(d, 'CLAUDE.local.md'), withBlock.replace(`v=${D.version}`, 'v=0.1.0'))
+  assert.notEqual(st(rec(sb.ownerCall(core, 'org_reconcile'), 'alpha'), 'org_directives'), 'ok')
+})
