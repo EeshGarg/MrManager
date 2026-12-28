@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.9 - 2026-12-28
+- Fix (client): every request to the daemon now uses its own connection (CLI/MCP client and keeper). A caller that blocked for seconds between requests (git, DPAPI through PowerShell) could reuse a pooled socket the daemon had already closed as idle, and the request failed as "daemon not reachable" (ECONNRESET).
+- Change (slow hosts): `register` may now take up to 60 s before the client gives up (was 10 s); the daemon runs several git processes for it. A started daemon that is still running may take up to 60 s to answer before `daemon start` reports failure (was about 10 s); a daemon that exits is still reported as soon as it exits.
+- New (repo health): `repo_health.scan_budget_ms` sets the time budget of the generated-directory scan (default 2500, unchanged).
+- Fix (tests): the suite passes when several copies run at once on a loaded host. Hang guards are generous and event-based, ports are OS-assigned and followed if the daemon had to fall back, the bad-token flood no longer fails when it straddles a minute boundary, and the unbindable-port test counts "immediately" from the daemon's failure instead of from the start of two Node processes. That test also never reached the bind: its daemon exited on a missing auth file first, which it now provides, so the port conflict it holds is what is tested. No assertion was removed or loosened; two were added to that test.
+
 ## 0.18.8 - 2026-12-28
 - Change (`mr lease-run`): a lease denied only for a passing condition, `telemetry_unknown` (no measurement yet, for example just after a daemon restart) or `memory_floor`, is requested again every poll interval until `--wait` is spent, instead of ending at once. The daemon still decides each request; unknown telemetry is never treated as free capacity, and any other denial still ends the run immediately. Test in `tests/lease-run.test.mjs`.
 

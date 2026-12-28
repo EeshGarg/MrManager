@@ -9,7 +9,7 @@ import {race, spawnDriver} from './helpers/conc.mjs'
 import {processAlive} from '../lib/keeper.mjs'
 
 const env = {...process.env}
-const wrap = (name, fn) => test(name, {timeout: 55000}, async () => { const dir = mkdtempSync(join(tmpdir(), 'mr-conc-keeper-')); try { await fn(dir) } finally { rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 250}) } })
+const wrap = (name, fn) => test(name, {timeout: 600000}, async () => { const dir = mkdtempSync(join(tmpdir(), 'mr-conc-keeper-')); try { await fn(dir) } finally { rmSync(dir, {recursive: true, force: true, maxRetries: 8, retryDelay: 250}) } })
 const contenders = (dir, id, n) => Array.from({length: n}, () => ({mode: 'keeper-lock', args: {lockDir: dir, projectId: id, root: '/work/' + id, hold: true}}))
 const lockOf = (dir, id) => JSON.parse(readFileSync(join(dir, `keeper-${id}.lock`), 'utf8'))
 

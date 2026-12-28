@@ -99,7 +99,7 @@ wrap('install() with a failing migration throws before switching versions: manif
   const r = await install(p, {start: false, autostart: false})
   assert.equal(r.installed, VERSION)
   const db2 = new DatabaseSync(p.db); assert.equal(schemaVersion(db2), SCHEMA_VERSION); assert.equal(rows(db2).length, 2); db2.close()
-}, {timeout: 60000})
+}, {timeout: 600000})
 
 wrap('inconsistent version markers fail closed without modifying the file', async sb => {
   const p = sb.paths

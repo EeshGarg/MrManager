@@ -24,6 +24,8 @@ function freePort() {
   })
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+// For the losing side of a race only: unref'd, so a generous bound does not keep the test process alive after the event arrived.
+const bound = ms => new Promise(r => setTimeout(r, ms).unref())
 
 export const codeOf = fn => { try { fn(); return null } catch (e) { return e.code ?? 'THROWN:' + e.message } }
 
@@ -44,17 +46,17 @@ export function raw(port, {method = 'POST', path = '/v1/version', headers = {}, 
       })
     })
     req.on('error', fail)
-    req.setTimeout(15000, () => req.destroy(new Error('request timeout')))
+    req.setTimeout(120000, () => req.destroy(new Error('request timeout')))
     req.end(buf)
   })
 }
 
 // disclosure: legacy suites run with every project public (they address each other by real id); tests/compartments.test.mjs passes 'restricted'.
-export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public', config = {}} = {}) {
+export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public', config = {}, port: chosen} = {}) {
   const root = mkdtempSync(join(tmpdir(), tag))
   const home = join(root, 'home'), clockFile = join(root, 'clock')
   const owner = newToken(), enroll = newToken()
-  const port = await freePort()
+  const port = chosen ?? await freePort()
   mkdirSync(join(root, 'config'), {recursive: true})
   mkdirSync(join(root, 'data'), {recursive: true})
   mkdirSync(join(home, '.claude', 'state'), {recursive: true})
@@ -71,7 +73,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
   if (!paths.sandbox || !paths.db.startsWith(root) || port === LIVE_PORT) throw Error('sandbox escaped')
   const cores = [], daemons = []
   const sb = {
-    root, home, port, paths, env, owner, enroll, T0,
+    root, home, port, livePort: port, paths, env, owner, enroll, T0,
     setClock: t => writeFileSync(clockFile, String(t)),
     hour: (h, sec = DEBATE) => sb.setClock(T0 + h * HOUR + sec),
     epoch: (h = 0) => T0 / HOUR + h,
@@ -121,20 +123,23 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
       child.stdout.on('data', d => out += d)
       child.stderr.on('data', d => err += d)
       const exited = new Promise(r => child.once('exit', (code, sig) => r({code, sig})))
-      const d = {child, port, exited, out: () => out, err: () => err,
+      const d = {child, get port() { return sb.livePort }, exited, out: () => out, err: () => err,
         api: (token, op, args = {}, o = {}) => sb.api(token, op, args, o),
         async stop() {
           if (child.exitCode === null && child.signalCode === null) {
             try { await sb.api(owner, 'shutdown', {}) } catch {}
-            await Promise.race([exited, sleep(5000)])
+            await Promise.race([exited, bound(30000)])
             if (child.exitCode === null && child.signalCode === null) child.kill()
           }
-          await Promise.race([exited, sleep(5000)])
+          await Promise.race([exited, bound(5000)])
         },
-        async kill() { child.kill('SIGKILL'); await Promise.race([exited, sleep(5000)]) }}
+        async kill() { child.kill('SIGKILL'); await Promise.race([exited, bound(5000)]) }}
       daemons.push(d)
-      for (let i = 0; i < 100; i++) {
-        if (/daemon on/.test(out)) return d
+      // Waits for the ready line or an exit; the bound only separates a hang from a slow host.
+      for (const deadline = Date.now() + 120000; Date.now() < deadline;) {
+        const ready = /daemon on http:\/\/127\.0\.0\.1:(\d+)\//.exec(out)
+        // Another process can take the port between freePort() and the daemon's bind; the daemon then falls back, so follow it.
+        if (ready) { sb.livePort = Number(ready[1]); return d }
         if (child.exitCode !== null) throw Error('daemon exited early: ' + out + err)
         await sleep(100)
       }
@@ -144,7 +149,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
       const h = {'Content-Type': 'application/json', ...headers}
       if (token) h.Authorization = 'Bearer ' + token
       if (key) h['Idempotency-Key'] = key
-      const r = await raw(port, {method, path: '/v1/' + op, headers: h, body: method === 'POST' ? JSON.stringify(args) : undefined})
+      const r = await raw(sb.livePort, {method, path: '/v1/' + op, headers: h, body: method === 'POST' ? JSON.stringify(args) : undefined})
       return {status: r.status, ok: r.json?.ok, data: r.json?.data, error: r.json?.error, json: r.json}
     },
     async cleanup() {

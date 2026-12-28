@@ -106,21 +106,21 @@ test('mrm_call forwards MCP-eligible operations only, under the caller\'s own au
 
 const codeOf = fn => { try { fn(); return null } catch (e) { return e.code ?? 'THROWN:' + e.message } }
 
-test('an MCP server older than the daemon registers its version, notes the upgrade in tools/list and reaches ops through mrm_call', {timeout: 120000}, async () => {
+test('an MCP server older than the daemon registers its version, notes the upgrade in tools/list and reaches ops through mrm_call', {timeout: 600000}, async () => {
   const sb = await sandbox({tag: 'mr-cvermcp-'})
   let child
   try {
     await sb.startDaemon()
     writeSecret(sb.paths, 'enroll', sb.enroll)   // what the installer provisions for the client
     const root = sb.repo('mcpproj')
-    const env = {...sb.env, MR_TEST_MCP_VERSION: '0.0.1'}
+    const env = {...sb.env, MR_TEST_MCP_VERSION: '0.0.1', MR_TEST_VERSION_TIMEOUT_MS: '120000'}
     child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'mcp', '--root', root], {env, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true})
     let buf = ''
     const lines = []
     child.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { lines.push(buf.slice(0, i)); buf = buf.slice(i + 1) } })
     const rpc = async (id, method, params) => {
       child.stdin.write(JSON.stringify({jsonrpc: '2.0', id, method, params}) + '\n')
-      for (let i = 0; i < 300; i++) {
+      for (let i = 0; i < 1800 && child.exitCode === null; i++) {
         const j = lines.findIndex(l => JSON.parse(l).id === id)
         if (j >= 0) return JSON.parse(lines.splice(j, 1)[0])
         await new Promise(r => setTimeout(r, 100))

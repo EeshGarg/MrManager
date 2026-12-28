@@ -62,7 +62,7 @@ for (const name of win ? [] : Object.keys(cases)) {
     writeFileSync(join(src, 'mr.mjs'), 'console.log(JSON.stringify(process.argv.slice(2)))\n')
     await install(e.paths, {...opts, source: src})
     const args = ['alpha', 'two words', "it's", '$HOME', '100%', 'a&b', '']
-    const r = spawnSync(join(e.paths.bin, 'mr'), args, {encoding: 'utf8', timeout: 30000})
+    const r = spawnSync(join(e.paths.bin, 'mr'), args, {encoding: 'utf8', timeout: 300000})
     assert.deepEqual(JSON.parse(r.stdout.trim()), args, r.stdout + r.stderr)
   }))
 }
@@ -78,9 +78,9 @@ for (const name of runnable) {
     await install(e.paths, {...opts, source: src})
     const args = ['alpha', 'two words', 'x']
     const cmdLine = `""${join(e.paths.bin, 'mr.cmd')}" ${args.map(a => `"${a}"`).join(' ')}"`
-    const c = spawnSync('cmd.exe', ['/d', '/s', '/c', cmdLine], {encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 30000})
+    const c = spawnSync('cmd.exe', ['/d', '/s', '/c', cmdLine], {encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true, timeout: 300000})
     assert.deepEqual(JSON.parse(c.stdout.trim()), args, c.stdout + c.stderr)
-    const p = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(e.paths.bin, 'mr.ps1'), ...args], {encoding: 'utf8', windowsHide: true, timeout: 30000})
+    const p = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', join(e.paths.bin, 'mr.ps1'), ...args], {encoding: 'utf8', windowsHide: true, timeout: 300000})
     assert.deepEqual(JSON.parse(p.stdout.trim()), args, p.stdout + p.stderr)
   }))
 }

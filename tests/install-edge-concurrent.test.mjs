@@ -18,7 +18,7 @@ const run = env => new Promise(ok => {
   c.on('exit', code => ok({code, out, err}))
 })
 
-test('two concurrent upgrades leave one coherent install and intact data', {timeout: 120000}, () => withEdge(['race dir'], async e => {
+test('two concurrent upgrades leave one coherent install and intact data', {timeout: 600000}, () => withEdge(['race dir'], async e => {
   const p = e.paths
   const seed = await run(e.env)      // establish credentials/config/data so the race only touches the application folder
   assert.equal(seed.code, 0, seed.out + seed.err)

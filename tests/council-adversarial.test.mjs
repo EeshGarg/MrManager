@@ -51,14 +51,17 @@ async function httpFleet(sb, d, n, {weights = [], floors = [], provider = 'claud
   return ps
 }
 // Runs `mr daemon run` against the sandbox and reports how it ended. Never leaves the child running.
-async function runDaemon(sb, waitMs = 12000) {
+async function runDaemon(sb, waitMs = 120000) {
   const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'daemon', 'run'], {env: sb.env, cwd: sb.root, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
   let out = '', err = ''
   child.stdout.on('data', d => out += d); child.stderr.on('data', d => err += d)
   const exit = new Promise(r => child.once('exit', code => r(code)))
   let code = null
   try {
-    code = await Promise.race([exit, new Promise(r => setTimeout(() => r(null), waitMs))])
+    // Ends when the daemon exits or announces that it serves; the bound only separates a hang from a slow host.
+    let timer
+    code = await Promise.race([exit, new Promise(r => { timer = setTimeout(() => r(null), waitMs); child.stdout.on('data', () => { if (/daemon on/.test(out)) r(null) }) })])
+    clearTimeout(timer)
     const listening = code === null ? await raw(sb.port, {method: 'GET', path: '/v1/version'}).then(r => r.status === 200, () => false) : false
     return {code, listening, out, err}
   } finally { if (child.exitCode === null) { child.kill('SIGKILL'); await exit } }

@@ -7,7 +7,7 @@ import * as leases from '../lib/leases.mjs'
 import {race, tmpStore, rng} from './helpers/conc.mjs'
 
 const NOW = 2_000_000, TOTAL = 10240, CAP_ACTIVE = (TOTAL - leases.RESERVE_MIB) / 2048   // 4
-const wrap = (name, fn) => test(name, {timeout: 55000}, async () => { const st = tmpStore(); try { st.db.exec('DELETE FROM browser_hold'); st.db.exec("INSERT INTO browser_hold VALUES(1,0,'test',NULL,0)"); await fn(st) } finally { st.cleanup() } })
+const wrap = (name, fn) => test(name, {timeout: 600000}, async () => { const st = tmpStore(); try { st.db.exec('DELETE FROM browser_hold'); st.db.exec("INSERT INTO browser_hold VALUES(1,0,'test',NULL,0)"); await fn(st) } finally { st.cleanup() } })
 const job = (w, ops, now = NOW) => ({mode: 'lease-ops', args: {project: 'lp' + w, session: 's' + w, now, ops}})
 const req = (extra = {}) => ({op: 'request', ...extra})
 const live = db => db.prepare("SELECT COALESCE(SUM(mem_mib),0) mem, COUNT(*) n FROM leases WHERE state IN ('active','yield_requested')").get()

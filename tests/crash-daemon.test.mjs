@@ -12,7 +12,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 const item = n => ({repo_ref: 'crash', objective: 'job ' + n, required_capability: 'deterministic', priority: 3, classification: 'L1'})
 const strip = ({replayed, ...rest}) => rest
 
-test('SIGKILL mid-write-loop: integrity ok, no partial transactions, idempotency replay exact, discovery staleness recovered', {timeout: 120000}, async () => {
+test('SIGKILL mid-write-loop: integrity ok, no partial transactions, idempotency replay exact, discovery staleness recovered', {timeout: 600000}, async () => {
   const sb = await sandbox({tag: 'mr-crash-'})
   try {
     let d = await sb.startDaemon()
@@ -35,7 +35,7 @@ test('SIGKILL mid-write-loop: integrity ok, no partial transactions, idempotency
     const loop = (async () => {
       while (!killed && next < MAX) await Promise.all(Array.from({length: Math.min(WAVE, MAX - next)}, () => send(next++)))
     })()
-    for (let i = 0; i < 400 && acked.size < 30; i++) await sleep(10)
+    for (const until = Date.now() + 120000; Date.now() < until && acked.size < 30;) await sleep(10)
     assert.ok(acked.size >= 30, 'write loop made progress before the kill: ' + acked.size)
     killed = true
     await d.kill()
@@ -104,7 +104,7 @@ test('SIGKILL mid-write-loop: integrity ok, no partial transactions, idempotency
   } finally { await sb.cleanup() }
 })
 
-test('uncommitted transaction in a SIGKILLed writer leaves no trace (WAL recovery)', {timeout: 60000}, async () => {
+test('uncommitted transaction in a SIGKILLed writer leaves no trace (WAL recovery)', {timeout: 600000}, async () => {
   const sb = await sandbox({tag: 'mr-crash-wal-'})
   try {
     const c = sb.core(); c.handle(sb.owner, 'status', {}); sb.closeCore(c)

@@ -104,7 +104,7 @@ test('schema validation and redaction', () => {
   assert.equal(redactRemote('https://user:tok@github.com/x/y.git'), 'https://github.com/x/y.git')
 })
 
-test('sandboxed install, registration, MCP, live council, transfers, restart, uninstall', {timeout: 240000}, async () => {
+test('sandboxed install, registration, MCP, live council, transfers, restart, uninstall', {timeout: 900000}, async () => {
   const root = mkdtempSync(join(tmpdir(), 'mr-it-'))
   // Ask the OS for a bindable port. A fixed random range hits Windows excluded port ranges (EACCES) a few percent of the time.
   const port = await new Promise((res, rej) => { const s = createServer().listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)) }).on('error', rej) })
@@ -123,13 +123,13 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   const [A, B, Cr] = ['alpha', 'beta', 'gamma'].map(n => repo('repos', n))
   const OUT = repo('outside', 'delta')
   const mr = (cwd, ...args) => {
-    try { return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
+    try { return JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(import.meta.dirname, 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 300000})) }
     catch (e) { if (e.stdout) return JSON.parse(e.stdout); throw e }
   }
   const callLog = []   // diagnostics only: printed when the test fails (see the catch below)
   const installed = (cwd, ...args) => {
     let out
-    try { out = JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'app', 'current', 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 60000})) }
+    try { out = JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(root, 'app', 'current', 'mr.mjs'), ...args], {cwd, env, encoding: 'utf8', timeout: 300000})) }
     catch (e) { if (e.stdout) out = JSON.parse(e.stdout); else throw e }
     callLog.push(`${new Date().toISOString()} ${cwd.split(/[\\/]/).pop()} ${args.join(' ').slice(0, 80)} -> ${JSON.stringify(out).slice(0, 300)}`)
     return out
@@ -137,7 +137,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   let mcpProc = null
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.18.8', JSON.stringify(ins))
+    assert.equal(ins.installed, '0.18.9', JSON.stringify(ins))
     // Readiness, not a point-in-time read: install reports whether the daemon answered within its start window and
     // discovery.json is published by the daemon itself after it listens (see docs/KNOWN-ISSUES.md). Bounded wait.
     let disc
@@ -180,7 +180,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     const rpc = (id, method, params) => mcp.stdin.write(JSON.stringify({jsonrpc: '2.0', id, method, params}) + '\n')
     rpc(1, 'initialize', {protocolVersion: '2025-06-18'}); rpc(2, 'tools/list'); rpc(3, 'tools/call', {name: 'allocation', arguments: {}})
     mcpProc = mcp
-    for (let i = 0; i < 600 && replies.length < 3; i++) await new Promise(r => setTimeout(r, 100))   // bounded 60 s: a loaded host starts node slowly
+    for (let i = 0; i < 3000 && replies.length < 3 && mcp.exitCode === null; i++) await new Promise(r => setTimeout(r, 100))   // bounded 300 s: a loaded host starts node slowly
     const byId = Object.fromEntries(replies.map(r => [r.id, r.result]))
     assert.equal(byId[1].protocolVersion, '2025-06-18')
     assert.ok(!byId[2].tools.some(t => ['approve', 'deny', 'projects', 'shutdown'].includes(t.name)))
@@ -215,25 +215,27 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     assert.equal(al.pools.claude.source, 'carried')
     assert.ok(existsSync(join(root, 'data', 'councils', 'claude')), 'transcripts written to data folder')
 
-    // Idempotent mutation replay over raw HTTP.
+    // Idempotent mutation replay over raw HTTP, on the port the daemon published: if another process took the configured one
+    // after it was picked above, the daemon is on a fallback port.
+    const livePort = JSON.parse(readFileSync(join(root, 'state', 'discovery.json'), 'utf8')).daemon.port
     const key = readFileSync(join(root, 'config', 'credentials', `project-${ids.a}.secret`), 'utf8')
     const tok = JSON.parse(key).value
-    const post = () => rawFetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
+    const post = () => rawFetch(`http://127.0.0.1:${livePort}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
     const p1 = await post()
     assert.equal(p1.data?.recorded, true, 'report: ' + JSON.stringify(p1))
     assert.equal((await post()).data.replayed, true)
     // Review regressions: same key + different arguments conflicts; enrollment cannot rotate an existing key.
-    const post2 = await rawFetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e2', tokens: 7})}).then(r => r.json())
+    const post2 = await rawFetch(`http://127.0.0.1:${livePort}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e2', tokens: 7})}).then(r => r.json())
     assert.equal(post2.error?.code, 'E_CONFLICT', 'report2: ' + JSON.stringify(post2))
     const enroll = JSON.parse(readFileSync(join(root, 'config', 'credentials', 'enroll.secret'), 'utf8')).value
-    const hijack = await rawFetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: A, provider: 'claude', session: 'x1'})}).then(r => r.json())
+    const hijack = await rawFetch(`http://127.0.0.1:${livePort}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: A, provider: 'claude', session: 'x1'})}).then(r => r.json())
     assert.equal(hijack.data?.status, 'KEY_EXISTS', 'hijack: ' + JSON.stringify(hijack))
     assert.equal(hijack.data.key, null)
     const hA = installed(A, 'health')
     assert.equal(hA.project, ids.a, 'original key still valid: ' + JSON.stringify(hA))
-    const unc = await rawFetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: '\\\\server\\share', provider: 'claude', session: 'x2'})}).then(r => r.json())
+    const unc = await rawFetch(`http://127.0.0.1:${livePort}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: '\\\\server\\share', provider: 'claude', session: 'x2'})}).then(r => r.json())
     assert.equal(unc.error.code, 'E_INVALID')
-    assert.equal((await rawFetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
+    assert.equal((await rawFetch(`http://127.0.0.1:${livePort}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
     assert.equal(installed(A, 'economics').self_reported.rows[0].tokens_per_task, 50)
     assert.ok(installed(A, 'checkpoint', '--label', 'pause', '--summary', 'halfway').id)
     assert.equal(installed(A, 'channel').configured, false)
@@ -261,7 +263,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   } finally {
     // A failed assertion must not leak the MCP child: it holds the sandbox open and hangs the whole test run.
     try { if (mcpProc && mcpProc.exitCode === null) mcpProc.kill() } catch {}
-    try { execFileSync(process.execPath, [join(import.meta.dirname, 'mr.mjs'), 'daemon', 'stop'], {env, stdio: 'ignore', timeout: 20000}) } catch {}
+    try { execFileSync(process.execPath, [join(import.meta.dirname, 'mr.mjs'), 'daemon', 'stop'], {env, stdio: 'ignore', timeout: 60000}) } catch {}
     try { rmSync(root, {recursive: true, force: true, maxRetries: 5, retryDelay: 200}) } catch (e) { console.error('cleanup left', root, e.code) }
   }
 })
