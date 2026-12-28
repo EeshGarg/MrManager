@@ -118,3 +118,41 @@ test('daemon restore: corrupted file, future version and legacy file are restore
     } finally { await sb.cleanup() }
   }
 })
+
+test('browser-hold exemption: owner-only, one project, revoked by a trip, refused while the breaker is open, revoked on restore', async () => {
+  const sb = await sandbox({tag: 'mr-inc-'})
+  try {
+    const state = {events: []}
+    let core = sb.core({authProbe: probeFor(state)})
+    const p = sb.project(core, 'browsy'), q = sb.project(core, 'other')
+    const breq = {class: 'browser', priority: 2, purpose: 'e2e', browser_reuse: true, max_browsers: 1}
+    await assert.rejects(async () => p.call('browser_hold_exempt_set', {project: p.id, on: true, reason: 'self'}), e => e.code === 'E_FORBIDDEN')
+    const x = await core.handle(sb.owner, 'browser_hold_exempt_set', {project: p.id, on: true, reason: 'owner: browsy only'})
+    assert.equal(x.exempt, true); assert.equal(x.hold.on, true)
+    const st = sb.ownerCall(core, 'status').browser_hold
+    assert.equal(st.on, true); assert.deepEqual(st.exemptions.map(e => e.project), [p.id])
+    const g = await p.call('lease_request', breq); assert.ok(!g.reasons.includes('browser_hold'), JSON.stringify(g.reasons))   // other reasons depend on this machine's real memory
+    assert.deepEqual((await q.call('lease_request', breq)).reasons, ['browser_hold'])
+    const aud = core.db.prepare("SELECT detail FROM audit WHERE op='browser_hold_exempt_set'").all()
+    assert.equal(aud.length, 1); assert.equal(JSON.parse(aud[0].detail).project, p.id)
+
+    state.events = fails(sb.T0 + 10)
+    assert.equal((await core.handle(sb.owner, 'auth_watch', {poll: true})).state, 'open')
+    assert.deepEqual(sb.ownerCall(core, 'status').browser_hold.exemptions, [], 'a trip revokes every exemption')
+    await assert.rejects(async () => core.handle(sb.owner, 'browser_hold_exempt_set', {project: p.id, on: true, reason: 'again'}), e => e.code === 'E_CONFLICT')
+    assert.equal((await core.handle(sb.owner, 'browser_hold_exempt_set', {project: p.id, on: false, reason: 'cleanup'})).exempt, false, 'removal is always allowed')
+
+    // an exemption row present when an open breaker is restored at startup is revoked
+    sb.closeCore(core)
+    const s2 = await sandbox({tag: 'mr-inc-'})
+    try {
+      let c2 = s2.core({authProbe: probeFor({events: []})})
+      await c2.handle(s2.owner, 'browser_hold_exempt_set', {project: p.id, on: true, reason: 'owner'})
+      s2.closeCore(c2)
+      writeFileSync(join(s2.paths.state, 'authwatch.json'), '{not json')
+      c2 = s2.core({authProbe: probeFor({events: []})})
+      assert.equal(c2.authState().state, 'open')
+      assert.deepEqual(s2.ownerCall(c2, 'status').browser_hold.exemptions, [])
+    } finally { await s2.cleanup() }
+  } finally { await sb.cleanup() }
+})
