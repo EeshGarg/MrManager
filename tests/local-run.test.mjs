@@ -139,7 +139,9 @@ test('local ops are owner only, absent from MCP, and rejected for project tokens
     assert.notEqual(p.code('local_job_record', {job_kind: 'test', started: 1, finished: 2, exit_status: 0}), null)
     assert.notEqual(p.code('local_run_gate'), null)
     const g = sb.ownerCall(core, 'local_run_gate')
-    assert.ok([70, 90].includes(g.max_used_pct)); assert.ok(g.mem_total_mib > 0)
+    // Owner 12-28: the coordinator gate is the free-memory floor (default 2048 MiB), expressed as the exact max_used_pct it implies.
+    assert.ok(g.mem_total_mib > 0); assert.equal(g.reason, 'memory_floor'); assert.equal(g.min_free_mib, 2048)
+    assert.equal(g.max_used_pct, Math.floor((g.mem_total_mib - 2048) / g.mem_total_mib * 1000) / 10)
     assert.equal(sb.ownerCall(core, 'local_job_record', {job_kind: 'test', started: 1, finished: 2, exit_status: 0}).ok, true)
     assert.throws(() => sb.ownerCall(core, 'compute_job_record', {worker: 'local', job_kind: 'test'}), e => e.code === 'E_INVALID')
     assert.throws(() => sb.ownerCall(core, 'local_job_record', {job_kind: 'rm', started: 1, finished: 2, exit_status: 0}))
