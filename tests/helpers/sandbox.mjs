@@ -50,11 +50,11 @@ export function raw(port, {method = 'POST', path = '/v1/version', headers = {}, 
 }
 
 // disclosure: legacy suites run with every project public (they address each other by real id); tests/compartments.test.mjs passes 'restricted'.
-export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public', config = {}} = {}) {
+export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', disclosure = 'public', config = {}, port: chosen} = {}) {
   const root = mkdtempSync(join(tmpdir(), tag))
   const home = join(root, 'home'), clockFile = join(root, 'clock')
   const owner = newToken(), enroll = newToken()
-  const port = await freePort()
+  const port = chosen ?? await freePort()
   mkdirSync(join(root, 'config'), {recursive: true})
   mkdirSync(join(root, 'data'), {recursive: true})
   mkdirSync(join(home, '.claude', 'state'), {recursive: true})

@@ -20,6 +20,18 @@ const listenOn = port => new Promise((ok, fail) => {
 const readJson = f => JSON.parse(readFileSync(f, 'utf8'))
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 
+// A port with nine free successors, below the OS-assigned (ephemeral) range: a configured port taken from that range has its
+// successors handed out to whatever else asks for a port meanwhile, such as a second copy of this suite.
+async function quietPort() {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const base = 20000 + Math.floor(Math.random() * 20000), held = []
+    for (let i = 0; i <= 9; i++) { try { held.push(await listenOn(base + i)) } catch { break } }
+    for (const b of held) await b.close()
+    if (held.length === 10) return base
+  }
+  throw Error('no free block of ten loopback ports')
+}
+
 // sb.stop() talks to the configured port; a fallback daemon is stopped through discovery like any client.
 async function stopVia(sb, d) {
   try { await call(sb.paths, 'shutdown', {}, {token: sb.owner}) } catch {}
@@ -42,7 +54,7 @@ test('fallbackPorts: configured, +1..+9, then OS-assigned; loopback only; can be
 })
 
 test('blocked configured port: daemon falls back, publishes the live port, clients and verify follow it', async () => {
-  const sb = await sandbox({tag: 'mr-pf-'})
+  const sb = await sandbox({tag: 'mr-pf-', port: await quietPort()})
   const blocker = await listenOn(sb.port)   // a non-MrManager program owns the configured port
   try {
     // Diagnostics for an intermittent worker-only failure (docs/KNOWN-ISSUES.md): confirm the blocker really holds the port first.
