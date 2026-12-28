@@ -544,3 +544,47 @@ test('exempt op schema and handlers report exemptions read-only', () => {
   assert.equal(v.on, true); assert.deepEqual(v.exemptions, [{project: 'alpha', expires: 2000 + L.EXEMPT_TTL_DEFAULT_S}]); assert.equal(v.held_for_caller, true)
   assert.equal(h.browser_hold({project: 'alpha'}).held_for_caller, false)
 })
+
+test('memory floor: a heavy lease that would leave less than the floor free is refused at any priority; existing leases stay', () => {
+  const c = setup()
+  const at = (free, extra = {}) => sample({mem_total_bytes: 32768 * MiB, mem_free_bytes: free * MiB, min_free_mib: 2048, ...extra})
+  const held = req(c, {cpu_pct: 30, sample: at(20000)})
+  assert.equal(held.decision, 'granted')
+  for (const priority of [0, 3]) {
+    const who = {priority, project: 'beta', session: 'b', mem_mib: 1024}
+    const r = req(c, {...who, sample: at(3071)})                      // would leave 2047 MiB
+    assert.equal(r.decision, 'denied'); assert.deepEqual(r.reasons, ['memory_floor'])
+    const a = L.admit(c.db, {project: 'beta', priority, heavy: true, now: c.clock.t, sample: at(2047)})
+    assert.equal(a.ok, false); assert.equal(a.reason, 'memory_floor')
+  }
+  assert.equal(states(c.db)[held.lease.id], 'active')                 // not revoked
+  assert.equal(L.admit(c.db, {project: 'beta', priority: 3, heavy: false, now: c.clock.t, sample: at(100)}).ok, true)
+  assert.equal(L.admit(c.db, {project: 'beta', priority: 3, heavy: true, now: c.clock.t, sample: at(2048)}).ok, true)
+  // exactly 2048 left is allowed, even above 90% in use: the floor replaces the percentage ceilings
+  assert.equal(req(c, {project: 'beta', session: 'b', mem_mib: 1024, sample: at(3072)}).decision, 'granted')
+})
+
+test('memory floor: default 2048 MiB; config may change it but never below 1024; no floor keeps the fraction reserve', () => {
+  assert.equal(L.minFreeMib(undefined), 2048)
+  assert.equal(L.minFreeMib('4096'), 2048)
+  assert.equal(L.minFreeMib(4096), 4096)
+  assert.equal(L.minFreeMib(512), 1024)
+  assert.equal(L.minFreeMib(0), 1024)
+  assert.equal(L.capacityOf(sample({min_free_mib: 1})).min_free_mib, 1024)
+  assert.equal(L.capacityOf(sample()).min_free_mib, null)
+  const c = setup()
+  const r = req(c, {mem_mib: 1024, sample: sample({mem_free_bytes: 5000 * MiB, min_free_mib: 4096})})
+  assert.deepEqual(r.reasons, ['memory_floor'])
+})
+
+test('memory floor: a queued heavy lease is not promoted while free memory would fall below the floor', () => {
+  const c = setup()
+  const ok = sample({min_free_mib: 2048})
+  const first = req(c, {cpu_pct: 90, sample: ok})
+  const q = req(c, {cpu_pct: 50, project: 'beta', session: 'b', sample: ok})
+  assert.equal(q.decision, 'queued')
+  L.release(c.db, c.base({project: 'alpha', id: first.lease.id, sample: sample({mem_free_bytes: 2000 * MiB, min_free_mib: 2048})}))
+  assert.equal(states(c.db)[q.lease.id], 'queued')
+  L.tick(c.db, c.base({sample: ok}))
+  assert.equal(states(c.db)[q.lease.id], 'active')
+})

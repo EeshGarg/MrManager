@@ -75,3 +75,14 @@ test('input checks and argument splitting', async () => {
   assert.equal(leaseRunSplit(['lease-run', '--json']), -1)
   assert.equal(localRunSplit(['local-run', '--kind', 'test', '--', 'npm.cmd']), 3)       // unchanged behaviour
 })
+
+test('a lease ttl above the liveness ceiling declares at most 900 s and renews within it', async () => {
+  const r = rig()
+  const p = leaseRun({...base(r), ttl_s: 3600})
+  await new Promise(x => setImmediate(x))
+  r.finish()
+  await p
+  assert.equal(r.log[0][1].ttl_s, 900)
+  assert.equal(r.log[1][1].ttl_s, 3600)
+  assert.equal(r.ticks[0].ms, 300000)
+})

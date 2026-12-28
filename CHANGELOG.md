@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Change (declared liveness, Q0037): the largest `ttl_s` a `heartbeat` (and `mr beat --ttl`) accepts is now 900 s, down from 3600 s; larger values are rejected. `mr lease-run` with a longer lease ttl declares 900 s of liveness and renews at least every 300 s. Resource-lease and compute-lease ttl limits are unchanged.
+- Change (remote jobs, Q0086): a job result keeps the last 50 redacted output lines, up from 15. The scheduler's diagnosis item takes its failing test names from this tail (still at most 8).
+- Change (leases, Q0047): lease admission on the coordinator now keeps a fixed amount of RAM free, `leases.min_free_mib` (default 2048 MiB; lower values are raised to no less than 1024), in place of the 70% preferred and 90% hard ceilings. A new heavy `lease_request` that would leave less is denied (`memory_floor`) at every priority, `lease_admit` answers not ok for heavy work below it, and queued heavy leases are not promoted. Leases already granted are not revoked. The worker-role reserve, remote dispatch gates and the `mr local-run` memory gate are unchanged.
 - Fix (daemon startup): the `sessions_eff` view is now recreated only when its stored definition differs, inside one `BEGIN IMMEDIATE` transaction. When several processes opened one database at once (daemon, CLI cores, tests), the unguarded DROP + CREATE could fail with "view sessions_eff already exists". It also left a window in which another process's session-liveness queries saw no view. This was the cause of the intermittent `concurrency-daemon` failure (a child exiting with code 1 during setup): it reproduced 2 times in 15 rounds before the fix and 0 in 15 after.
 
 ## 0.18.6 - 2026-12-28
