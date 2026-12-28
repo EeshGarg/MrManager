@@ -1,7 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.18.7 - 2026-12-28
+- Change (declared liveness, Q0037): the largest `ttl_s` a `heartbeat` (and `mr beat --ttl`) accepts is now 900 s, down from 3600 s; larger values are rejected. `mr lease-run` with a longer lease ttl declares 900 s of liveness and renews at least every 300 s. Resource-lease and compute-lease ttl limits are unchanged.
+- Change (remote jobs, Q0086): a job result keeps the last 50 redacted output lines, up from 15. The scheduler's diagnosis item takes its failing test names from this tail (still at most 8).
+- Change (leases, Q0047): lease admission on the coordinator now keeps a fixed amount of RAM free, `leases.min_free_mib` (default 2048 MiB; lower values are raised to no less than 1024), in place of the 70% preferred and 90% hard ceilings. A new heavy `lease_request` that would leave less is denied (`memory_floor`) at every priority, `lease_admit` answers not ok for heavy work below it, and queued heavy leases are not promoted. Leases already granted are not revoked. The worker-role reserve and remote dispatch gates are unchanged.
+- Change (`mr local-run`, owner 12-28): on the coordinator the local-run memory gate now uses the same free-memory floor as lease admission (`leases.min_free_mib`) in place of the 70%/90% rule; `local_run_gate` reports `reason: memory_floor`, `min_free_mib` and the `max_used_pct` the floor implies. The worker role keeps its existing reserve.
+- Fix (mail worker): stopping or timing out a Claude or Gmail child no longer leaves it running when `taskkill /T` is refused ("Access denied"), as it is in a non-interactive SSH logon on a worker; the direct child is then ended with TerminateProcess. This made the full suite hang after the local-run tests on both workers. `taskkill` is started by its System32 path. Test in `tests/mailworker.test.mjs`.
 - Fix (daemon startup): the `sessions_eff` view is now recreated only when its stored definition differs, inside one `BEGIN IMMEDIATE` transaction. When several processes opened one database at once (daemon, CLI cores, tests), the unguarded DROP + CREATE could fail with "view sessions_eff already exists". It also left a window in which another process's session-liveness queries saw no view. This was the cause of the intermittent `concurrency-daemon` failure (a child exiting with code 1 during setup): it reproduced 2 times in 15 rounds before the fix and 0 in 15 after.
+
+## 0.18.6 - 2026-12-28
+- New (mail worker, opt-in, default off): `mr mail` drafts replies to labelled Gmail mail with one locked-down Claude run per email and saves them as drafts. It cannot send, label or delete. Owner controls: on, off, stop, pause, lanes, daily limit, retry, skip, dry run, plus automatic stop after repeated failures. The daemon is unchanged. See docs/MAIL.md.
 
 ## 0.18.5 - 2026-12-28
 - Fix (compute scheduler, safety): automatic dispatch no longer sends a project whose `max_classification` is L2 or above, even to an L2 worker. That matches docs/MRLAN.md ("L2+ is never dispatched automatically") and the owner's rule against auto-dispatching classified repositories. Manual sends are unchanged. Automatic dispatch was and stays off by default, so no job had gone out under the old rule. Test in `tests/compute-scheduler.test.mjs`.

@@ -13,35 +13,37 @@ test('heartbeat ttl_s keeps a session live between beats; without it the session
   const sb = await sandbox({tag: 'mr-live-'})
   try {
     const core = sb.core(), t0 = sb.T0 + 100
+    sb.setClock(t0 - 500)
+    const b = sb.project(core, 'plainsession')
     sb.setClock(t0)
-    const a = sb.project(core, 'beatsession'), b = sb.project(core, 'plainsession')
-    const out = a.call('heartbeat', {session: a.reg.session, ttl_s: 1800})
-    assert.equal(out.expires, t0 + 1800)
+    const a = sb.project(core, 'beatsession')
+    const out = a.call('heartbeat', {session: a.reg.session, ttl_s: 900})
+    assert.equal(out.expires, t0 + 900)
     sb.setClock(t0 + 301)
     assert.equal(active(a), 1, 'declared liveness holds past the 300 s ttl')
     assert.equal(active(b), 0, 'no declaration: the plain 300 s ttl applies')
-    sb.setClock(t0 + 1500); core.tick()
+    sb.setClock(t0 + 800); core.tick()
     assert.equal(core.db.prepare('SELECT ended FROM sessions WHERE project=? AND id=?').get(a.id, a.reg.session).ended, null, 'reaper spares a declared session')
     assert.notEqual(core.db.prepare('SELECT ended FROM sessions WHERE project=? AND id=?').get(b.id, b.reg.session).ended, null, 'reaper ends the silent one')
-    sb.setClock(t0 + 1801)
+    sb.setClock(t0 + 901)
     assert.equal(active(a), 0, 'declaration expires at its ttl')
-    sb.setClock(t0 + 1802)
+    sb.setClock(t0 + 902)
     a.call('heartbeat', {session: a.reg.session})                              // a plain beat is the ordinary 300 s liveness
     assert.equal(active(a), 1)
-    sb.setClock(t0 + 2200)
+    sb.setClock(t0 + 1300)
     assert.equal(active(a), 0)
   } finally { await sb.cleanup() }
 })
 
-test('bounds and refusals: ttl_s outside 30..3600 is invalid, keepers cannot declare liveness, deregister drops it', async () => {
+test('bounds and refusals: ttl_s outside 30..900 is invalid, keepers cannot declare liveness, deregister drops it', async () => {
   const sb = await sandbox({tag: 'mr-live-'})
   try {
     const core = sb.core(), a = sb.project(core, 'boundsproj')
-    for (const bad of [29, 3601, 1.5]) assert.equal(a.code('heartbeat', {session: a.reg.session, ttl_s: bad}), 'E_INVALID')
+    for (const bad of [29, 901, 3600, 3601, 1.5]) assert.equal(a.code('heartbeat', {session: a.reg.session, ttl_s: bad}), 'E_INVALID')
     a.call('register', {root: a.dir, worktree: a.dir, provider: 'claude', session: 'keeper-x', client: 'keeper'})
     assert.equal(a.code('heartbeat', {session: 'keeper-x', ttl_s: 600}), 'E_FORBIDDEN')
     assert.equal(a.code('heartbeat', {session: 'keeper-x', kind: 'keeper', ttl_s: 600}), 'E_FORBIDDEN')
-    a.call('heartbeat', {session: a.reg.session, ttl_s: 3600})
+    a.call('heartbeat', {session: a.reg.session, ttl_s: 900})
     a.call('deregister', {session: a.reg.session})
     assert.equal(core.db.prepare('SELECT count(*) n FROM session_live').get().n, 0)
     sb.setClock(sb.T0 + 400)
@@ -58,9 +60,11 @@ test('legislature: after the reaper ran, a declared session acks; a silence-reap
     sb.setClock(t0)
     const a = sb.project(core, 'hourlyjob'), b = sb.project(core, 'lapsedjob'), c = sb.project(core, 'quitjob')
     c.call('deregister', {session: c.reg.session})
-    a.call('heartbeat', {session: a.reg.session, ttl_s: 3600})
+    a.call('heartbeat', {session: a.reg.session, ttl_s: 900})
+    sb.setClock(t0 + 900); a.call('heartbeat', {session: a.reg.session, ttl_s: 900})   // beats again during work, so it is still declared below
     const S = sb.T0 + 3600, sid = sessionId(S)                     // the next major session, no filed agenda
-    sb.setClock(t0 + 1500); core.tick()                            // 25 min after the last beat: reaper has run
+    sb.setClock(t0 + 1500); core.tick()                            // reaper has run
+    assert.equal(core.db.prepare('SELECT ended FROM sessions WHERE project=? AND id=?').get(a.id, a.reg.session).ended, null, 'declared session not reaped')
     sb.setClock(S + 30); core.legislatureTick()
     assert.equal(a.call('legislature_ack', {rep_session: a.reg.session, session: sid, capacity: CAP}).recorded, true)
     assert.equal(b.call('legislature_ack', {rep_session: b.reg.session, session: sid, capacity: CAP}).recorded, true)
@@ -68,6 +72,12 @@ test('legislature: after the reaper ran, a declared session acks; a silence-reap
     assert.equal(c.code('legislature_ack', {rep_session: c.reg.session, session: sid, capacity: CAP}), 'E_FORBIDDEN')
     assert.equal(b.code('legislature_ack', {rep_session: 'keeper-b', session: sid, capacity: CAP}), 'E_FORBIDDEN')
   } finally { await sb.cleanup() }
+})
+
+test('mr beat: a ttl above the 900 s ceiling is refused without any call', async () => {
+  const never = async () => assert.fail('no call expected')
+  assert.equal((await beat({session: 'cli-1', ttl_s: 901, heartbeat: never, register: never})).refused, 'invalid_ttl')
+  assert.equal((await beat({session: 'cli-1', ttl_s: 900, heartbeat: async () => ({expires: 1}), register: never})).ok, true)
 })
 
 test('mr beat: registers once when the session or key is unknown, then renews; refusals are reported, never faked', async () => {

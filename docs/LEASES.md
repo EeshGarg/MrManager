@@ -10,12 +10,14 @@ P0 critical (release gates, production verification) … P3 normal … P5 backgr
 
 ## Request
 `lease_request {session?, priority 0-5, purpose (<=128), cpu_pct 0-100, mem_mib, disk_mib, io low|med|high, ttl_s 10-3600 (default 300)}`
+
+Coordinator memory floor: on the coordinator, lease admission keeps `leases.min_free_mib` of measured RAM free (default 2048; values below 1024 are raised to 1024) instead of the fraction-based reserve. A heavy request that would leave less is denied with `memory_floor` at every priority (`lease_admit` answers the same for heavy work while free memory is below it) and queued heavy leases are not promoted. Granted leases are not revoked.
 → `{ok, decision: granted|queued|denied, reasons[], lease?, position?, notifications[], mode:'advisory', enforced:false}`.
 Heavy = `cpu_pct>=25 || mem_mib>=1024 || disk_mib>=1024 || io:'high'`.
 
 Admission uses a **measured** `hardware.mjs` sample (`cpu_load`, `mem_total_bytes`, `mem_free_bytes`) plus `disk_free_mib`
 (not yet in hardware.mjs; supply it from `fs.statfsSync`). Rules:
-- A 2 GiB memory reserve is always preserved: `sum(live mem) + request + 2048 <= measured total` and `request + 2048 <= measured free`.
+- A memory reserve is always preserved: `sum(live mem) + request + reserve <= measured total` and `request + reserve <= measured free`. The reserve is the memory floor on the coordinator, and max(2 GiB, 10% of total) in the worker role.
 - CPU: `sum(live cpu_pct) + request <= 100` and `request <= measured idle %`. Disk: `sum(live disk) + request <= disk_free_mib`.
 - Only the new request is compared with measured free, reservations are compared with measured totals, so nothing is counted twice.
 - Missing telemetry is never capacity: memory unknown → `denied` (`telemetry_unknown`); heavy request with unknown CPU, or disk request >= 1 GiB with unknown disk → `denied` (`telemetry_unknown`). Light requests need only memory telemetry.

@@ -133,3 +133,12 @@ test('ledger op is owner-only and off MCP; recordJob stores the row in a migrate
   assert.equal(h.compute_job_record({}, {worker: 'precision', job_kind: 'test', snapshot_id: SID, exit_status: 0, tests_pass: 5, tests_fail: 0, exec_s: 3}).ok, true)
   assert.equal(M.jobStats(db).tests_pass, 5)
 })
+
+test('job output tail keeps the last 50 redacted lines', async () => {
+  const runOut = Array.from({length: 60}, (_, i) => `line-${i + 1}`).join('\n')
+  const r = await harness({runCode: 1, runOut}).go()
+  const lines = r.output_tail.split('\n')
+  assert.equal(lines.length, 50)
+  assert.equal(lines[0], 'line-11')
+  assert.equal(lines.at(-1), 'line-60')
+})

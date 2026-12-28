@@ -48,7 +48,7 @@ test('validator rejects unknown fields, bad enums and size abuse', () => {
 })
 
 test('validator refuses env values, secrets and non-name strings', () => {
-  for (const bad of ['TOKEN=abc123', 'lower_case', 'API KEY', 'GHP_0123456789abcdefghijkl', 'AKIAABCDEFGHIJKLMNOP', 'A'.repeat(49), '0123456789ABCDEF0123456789ABCDEF'])
+  for (const bad of ['TOKEN=abc123', 'lower_case', 'API KEY', 'GHP_0123456789abcdefghijkl', 'AKIA' + 'ABCDEFGHIJKLMNOP', 'A'.repeat(49), '0123456789ABCDEF0123456789ABCDEF'])
     hasErr(base({env: ['CI', bad]}), /env\[1\]/)
   assert.deepEqual(errsOf(base({env: ['CI', 'NODE_OPTIONS', 'MY_SERVICE_API_KEY']})), [], 'names of secret variables are fine; values are not')
 })
