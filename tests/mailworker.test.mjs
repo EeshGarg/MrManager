@@ -2,6 +2,7 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
+import {spawn} from 'node:child_process'
 import {join} from 'node:path'
 import * as W from '../lib/mailworker.mjs'
 import * as G from '../lib/mailgmail.mjs'
@@ -362,4 +363,14 @@ test('a dry run at the daily limit tells nobody; a leftover control lock cannot 
 test('text from a stranger never queues work for an AI session; notices fit the limits', () => {
   for (const type of ['draft', 'read', 'bug']) assert.equal(noticeFor({type, ref: 'mail-00000000', category: 'bug', urgency: 'high'}).op, 'decision_request')
   for (const type of ['draft', 'read', 'bug', 'failed', 'limit', 'brake']) { const {args: a} = noticeFor({type, ref: 'mail-00000000', category: 'not_relevant', urgency: 'low', unverified: true, reason: 'x'.repeat(200)}); assert.ok((a.title ?? '').length <= 120 && (a.detail ?? '').length <= 2000 && (a.objective ?? '').length <= 1000) }
+})
+test('a refused taskkill still ends the direct child (stop and timeout cannot hang)', {skip: process.platform !== 'win32'}, async () => {
+  const child = spawn(process.execPath, ['-e', 'setInterval(()=>{},1000)'], {stdio: 'ignore', windowsHide: true})
+  const exited = new Promise(r => child.once('exit', r))
+  await new Promise(r => child.once('spawn', r))
+  try {
+    G.killTree(child, {taskkill: join(tmpdir(), 'no-such-taskkill.exe')})
+    const ok = await Promise.race([exited.then(() => true), new Promise(r => setTimeout(() => r(false), 5000))])
+    assert.ok(ok, 'the child survived a failed taskkill')
+  } finally { if (child.exitCode === null) child.kill('SIGKILL') }
 })
