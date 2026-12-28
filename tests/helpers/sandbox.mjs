@@ -44,7 +44,7 @@ export function raw(port, {method = 'POST', path = '/v1/version', headers = {}, 
       })
     })
     req.on('error', fail)
-    req.setTimeout(15000, () => req.destroy(new Error('request timeout')))
+    req.setTimeout(120000, () => req.destroy(new Error('request timeout')))
     req.end(buf)
   })
 }
@@ -71,7 +71,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
   if (!paths.sandbox || !paths.db.startsWith(root) || port === LIVE_PORT) throw Error('sandbox escaped')
   const cores = [], daemons = []
   const sb = {
-    root, home, port, paths, env, owner, enroll, T0,
+    root, home, port, livePort: port, paths, env, owner, enroll, T0,
     setClock: t => writeFileSync(clockFile, String(t)),
     hour: (h, sec = DEBATE) => sb.setClock(T0 + h * HOUR + sec),
     epoch: (h = 0) => T0 / HOUR + h,
@@ -121,20 +121,23 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
       child.stdout.on('data', d => out += d)
       child.stderr.on('data', d => err += d)
       const exited = new Promise(r => child.once('exit', (code, sig) => r({code, sig})))
-      const d = {child, port, exited, out: () => out, err: () => err,
+      const d = {child, get port() { return sb.livePort }, exited, out: () => out, err: () => err,
         api: (token, op, args = {}, o = {}) => sb.api(token, op, args, o),
         async stop() {
           if (child.exitCode === null && child.signalCode === null) {
             try { await sb.api(owner, 'shutdown', {}) } catch {}
-            await Promise.race([exited, sleep(5000)])
+            await Promise.race([exited, sleep(30000)])
             if (child.exitCode === null && child.signalCode === null) child.kill()
           }
           await Promise.race([exited, sleep(5000)])
         },
         async kill() { child.kill('SIGKILL'); await Promise.race([exited, sleep(5000)]) }}
       daemons.push(d)
-      for (let i = 0; i < 100; i++) {
-        if (/daemon on/.test(out)) return d
+      // Waits for the ready line or an exit; the bound only separates a hang from a slow host.
+      for (const deadline = Date.now() + 120000; Date.now() < deadline;) {
+        const ready = /daemon on http:\/\/127\.0\.0\.1:(\d+)\//.exec(out)
+        // Another process can take the port between freePort() and the daemon's bind; the daemon then falls back, so follow it.
+        if (ready) { sb.livePort = Number(ready[1]); return d }
         if (child.exitCode !== null) throw Error('daemon exited early: ' + out + err)
         await sleep(100)
       }
@@ -144,7 +147,7 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
       const h = {'Content-Type': 'application/json', ...headers}
       if (token) h.Authorization = 'Bearer ' + token
       if (key) h['Idempotency-Key'] = key
-      const r = await raw(port, {method, path: '/v1/' + op, headers: h, body: method === 'POST' ? JSON.stringify(args) : undefined})
+      const r = await raw(sb.livePort, {method, path: '/v1/' + op, headers: h, body: method === 'POST' ? JSON.stringify(args) : undefined})
       return {status: r.status, ok: r.json?.ok, data: r.json?.data, error: r.json?.error, json: r.json}
     },
     async cleanup() {

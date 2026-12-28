@@ -23,7 +23,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
 // sb.stop() talks to the configured port; a fallback daemon is stopped through discovery like any client.
 async function stopVia(sb, d) {
   try { await call(sb.paths, 'shutdown', {}, {token: sb.owner}) } catch {}
-  await Promise.race([d.exited, sleep(8000)])
+  await Promise.race([d.exited, sleep(60000)])
 }
 
 // A second `daemon run` against the same sandbox; resolves with its exit code.
@@ -32,7 +32,7 @@ function secondDaemon(sb) {
   let out = ''
   child.stdout.on('data', d => out += d); child.stderr.on('data', d => out += d)
   const done = new Promise(r => child.once('exit', code => r(code)))
-  return {child, out: () => out, done: Promise.race([done, sleep(20000).then(() => { child.kill(); return 'timeout' })])}
+  return {child, out: () => out, done: Promise.race([done, sleep(120000).then(() => { child.kill(); return 'timeout' })])}
 }
 
 test('fallbackPorts: configured, +1..+9, then OS-assigned; loopback only; can be disabled', () => {
@@ -65,7 +65,7 @@ test('blocked configured port: daemon falls back, publishes the live port, clien
     assert.equal(discoveryPort(sb.paths), dj.port)
     // Clients (CLI/MCP/keepers all go through call/ping/discovery) connect although config still says the blocked port.
     assert.equal(readJson(join(sb.root, 'config', 'config.json')).port, sb.port)
-    const v = await ping(sb.paths, 3000)
+    const v = await ping(sb.paths, 60000)
     assert.equal(v?.protocol, '1')
     assert.equal((await call(sb.paths, 'version', {})).version, v.version)
     // The daemon reports the real port (and the Host check accepts it).
@@ -103,7 +103,7 @@ test('configured port held by a live MrManager daemon: a second daemon refuses a
     assert.match(second.out(), /single instance/)
     assert.equal(readJson(sb.paths.daemonFile).port, sb.port)
     assert.equal(discoveryPort(sb.paths), sb.port)
-    assert.ok((await ping(sb.paths, 3000)))
+    assert.ok((await ping(sb.paths, 60000)))
     await stopVia(sb, d)
   } finally { await sb.cleanup() }
 })
@@ -126,7 +126,7 @@ test('every alternate blocked: falls through to an OS-assigned port', async () =
     const dj = readJson(sb.paths.daemonFile)
     assert.ok(dj.port < sb.port || dj.port > sb.port + 9, 'OS-assigned port expected, got ' + dj.port)
     assert.equal(readJson(sb.paths.discovery).api.endpoint, `http://127.0.0.1:${dj.port}/v1`)
-    assert.ok(await ping(sb.paths, 3000))
+    assert.ok(await ping(sb.paths, 60000))
     await stopVia(sb, d)
   } finally { for (const b of blockers) await b.close(); await sb.cleanup() }
 })
@@ -162,7 +162,7 @@ test('real OS-excluded port range (EACCES): daemon falls back', {skip: process.p
     const dj = readJson(sb.paths.daemonFile)
     assert.notEqual(dj.port, lo)
     assert.equal(dj.configured_port, lo)
-    assert.ok(await ping(sb.paths, 3000))
+    assert.ok(await ping(sb.paths, 60000))
     await stopVia(sb, d)
   } finally { await sb.cleanup() }
 })

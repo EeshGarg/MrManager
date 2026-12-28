@@ -8,7 +8,7 @@ import {race, tmpStore} from './helpers/conc.mjs'
 const NOW = 1_000_000, P = 'wqproj'
 const enq = (db, o = {}) => wq.enqueue(db, {project: P, now: NOW, repo_ref: 'r', objective: 'o', required_capability: 'deterministic', priority: 1, classification: 'L0', ...o}).item.id
 const state = (db, id) => wq.listItems(db, {project: P, now: NOW, limit: 200}).items.find(i => i.id === id)
-const wrap = (name, fn) => test(name, {timeout: 55000}, async () => { const st = tmpStore(); try { await fn(st) } finally { st.cleanup() } })
+const wrap = (name, fn) => test(name, {timeout: 600000}, async () => { const st = tmpStore(); try { await fn(st) } finally { st.cleanup() } })
 
 wrap('claim race: 6 processes drain 120 items, 3 rounds: every item claimed exactly once, completed by its claimant', async st => {
   for (let round = 0; round < 3; round++) {

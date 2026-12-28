@@ -8,7 +8,7 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {sandbox, raw, REPO} from './helpers/sandbox.mjs'
 
-test('http: auth, origin, host and body edges are refused cleanly', {timeout: 120000}, async () => {
+test('http: auth, origin, host and body edges are refused cleanly', {timeout: 600000}, async () => {
   const sb = await sandbox({tag: 'mr-advh-'})
   try {
     const d = await sb.startDaemon()
@@ -59,12 +59,19 @@ test('http: auth, origin, host and body edges are refused cleanly', {timeout: 12
   } finally { await sb.cleanup() }
 })
 
-test('http: a bad-token flood is rate limited without locking out the real owner', {timeout: 120000}, async () => {
+test('http: a bad-token flood is rate limited without locking out the real owner', {timeout: 600000}, async () => {
   const sb = await sandbox({tag: 'mr-advr-'})
   try {
     await sb.startDaemon()
-    let limited = 0
-    for (let i = 0; i < 140; i++) if ((await sb.api('f'.repeat(64), 'projects')).status === 429) limited++
+    // The daemon counts per wall-clock minute, so a flood that straddles a minute boundary (likely on a slow host) is split over
+    // two counters. Only a round that started and ended in one minute, or that was limited, decides.
+    const minute = () => Math.floor(Date.now() / 60000)
+    let limited = 0, decided = false
+    for (let round = 0; round < 5 && !decided; round++) {
+      const m0 = minute()
+      for (let i = 0; i < 140; i++) if ((await sb.api('f'.repeat(64), 'projects')).status === 429) limited++
+      decided = limited > 0 || minute() === m0
+    }
     assert.ok(limited > 0, 'flood is limited')
     assert.equal((await sb.api(sb.owner, 'projects')).status, 200, 'owner still served')
   } finally { await sb.cleanup() }
@@ -79,7 +86,7 @@ function mcpHarness(env, root) {
   child.stderr.on('data', d => err += d)
   const exited = new Promise(r => child.once('exit', (c, s) => r({code: c, sig: s})))
   const send = s => child.stdin.write((typeof s === 'string' ? s : JSON.stringify(s)) + '\n')
-  const next = async (ms = 20000) => {
+  const next = async (ms = 120000) => {
     const t0 = Date.now()
     while (!lines.length) {
       if (Date.now() - t0 > ms) return undefined
@@ -92,7 +99,7 @@ function mcpHarness(env, root) {
   return {child, send, next, err: () => err, exited, kill: () => child.kill()}
 }
 
-test('mcp: malformed and odd JSON-RPC input never kills the server', {timeout: 120000}, async () => {
+test('mcp: malformed and odd JSON-RPC input never kills the server', {timeout: 600000}, async () => {
   const sb = await sandbox({tag: 'mr-advm-'})
   const nongit = mkdtempSync(join(tmpdir(), 'mr-advm-ng-'))
   const m = mcpHarness(sb.env, nongit)

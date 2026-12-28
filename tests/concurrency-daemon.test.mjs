@@ -8,9 +8,9 @@ import {race} from './helpers/conc.mjs'
 
 const wrap = (name, opts, fn) => {
   if (typeof opts === 'function') { fn = opts; opts = {} }
-  return test(name, {timeout: 58000}, async () => { const sb = await sandbox(opts); try { await fn(sb) } finally { await sb.cleanup() } })
+  return test(name, {timeout: 600000}, async () => { const sb = await sandbox(opts); try { await fn(sb) } finally { await sb.cleanup() } })
 }
-const http = (sb, p, op, body, key) => ({mode: 'http', args: {port: sb.port, token: p.key, op, body, key}})
+const http = (sb, p, op, body, key) => ({mode: 'http', args: {port: sb.livePort, token: p.key, op, body, key}})
 const item = o => ({repo_ref: 'r', objective: o, required_capability: 'deterministic', priority: 1, classification: 'L0'})
 async function register(sb, d, n) {
   const ps = []

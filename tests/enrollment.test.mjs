@@ -17,14 +17,15 @@ async function setup(opts) {
   const sb = await sandbox({tag: 'mr-enroll-', ...opts})
   writeSecret(sb.paths, 'enroll', sb.enroll)   // what the installer provisions for the client
   const d = await sb.startDaemon()
-  const c = (op, args, token) => call(sb.paths, op, args, {token: token ?? tokenFor(sb.paths, op, null)})
+  const c = (op, args, token) => call(sb.paths, op, args, {token: token ?? tokenFor(sb.paths, op, null), timeout: WAIT_MS})
   return {sb, d, c}
 }
+const WAIT_MS = 120000   // hang guard: how fast the daemon answers is not what these tests check
 const keyOf = (sb, id) => readSecret(sb.paths, projectSecret(id))
-const projCall = (sb, id, op, args = {}) => call(sb.paths, op, args, {token: keyOf(sb, id)})
-const owner = (sb, op, args = {}) => call(sb.paths, op, args, {token: sb.owner})
+const projCall = (sb, id, op, args = {}) => call(sb.paths, op, args, {token: keyOf(sb, id), timeout: WAIT_MS})
+const owner = (sb, op, args = {}) => call(sb.paths, op, args, {token: sb.owner, timeout: WAIT_MS})
 const list = async sb => (await owner(sb, 'projects')).projects
-async function stopOwn(sb, d) { try { await owner(sb, 'shutdown') } catch {} ; await Promise.race([d.exited, sleep(8000)]); if (d.child.exitCode === null) d.child.kill() ; await d.exited }
+async function stopOwn(sb, d) { try { await owner(sb, 'shutdown') } catch {} ; await Promise.race([d.exited, sleep(60000)]); if (d.child.exitCode === null) d.child.kill() ; await d.exited }
 const errCode = async p => { try { await p; return null } catch (e) { return e.code } }
 
 test('(1) daemon restart: same project id, still approved, key survives, expired session re-registers', async () => {

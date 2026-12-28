@@ -151,7 +151,7 @@ test('uninstall preserves data directory and configuration', () => withSandbox(a
   assert.deepEqual(counts(db), {projects: 2, sessions: 2, events: 3, councils: 2}); db.close()
 }))
 
-test('verify reports ok after upgrade (daemon started from installed copy)', {timeout: 90000}, () => withSandbox(async sb => {
+test('verify reports ok after upgrade (daemon started from installed copy)', {timeout: 600000}, () => withSandbox(async sb => {
   seedOldInstall(sb)
   const r = await install(sb.paths, {start: true, autostart: false})
   assert.ok(r.steps.some(s => s === 'daemon running'), r.steps.join('; '))

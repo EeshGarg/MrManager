@@ -127,7 +127,7 @@ wrap('discovery.json torn or hostile: clients fall back to the configured port a
   writeFileSync(sb.paths.discovery, valid)
   assert.ok(kc.discovery()?.api?.endpoint)
   await d.stop()
-}, {timeout: 60000})
+}, {timeout: 600000})
 
 wrap('keeper lock and state files torn: takeover or safe refusal, status never throws, loop never crash-loops', async sb => {
   const dir = join(sb.root, 'keeper'); mkdirSync(dir, {recursive: true})

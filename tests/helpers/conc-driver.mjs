@@ -77,7 +77,7 @@ const MODES = {
   http: a => async () => {
     const headers = {'Content-Type': 'application/json', Authorization: 'Bearer ' + a.token}
     if (a.key) headers['Idempotency-Key'] = a.key
-    const res = await fetch(`http://127.0.0.1:${a.port}/v1/${a.op}`, {method: 'POST', headers, body: JSON.stringify(a.body ?? {}), signal: AbortSignal.timeout(20000)})
+    const res = await fetch(`http://127.0.0.1:${a.port}/v1/${a.op}`, {method: 'POST', headers, body: JSON.stringify(a.body ?? {}), signal: AbortSignal.timeout(120000)})
     return {status: res.status, json: await res.json()}
   },
   // in-process daemon core on the shared DB (a second "daemon-like" process): handle() calls and tick() loops.

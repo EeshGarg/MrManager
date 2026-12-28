@@ -9,7 +9,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms).unref())
 
 // jobs: [{mode, args}]. env: environment for every child (MR_ROOT etc). Resolves with each job's result, in order.
 // Every child reports ready, then all are told to go at once; a child that dies or exceeds timeoutMs fails the race.
-export async function race(jobs, env, {timeoutMs = 40000} = {}) {
+export async function race(jobs, env, {timeoutMs = 240000} = {}) {
   const kids = jobs.map(j => {
     const child = fork(DRIVER, [], {env, execArgv: ['--disable-warning=ExperimentalWarning'], stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true})
     let err = ''
@@ -42,7 +42,7 @@ export function spawnDriver(mode, args, env) {
   child.on('message', m => { events.push(m); waiters.forEach(w => w()) })
   child.stderr.on('data', () => {}); child.stdout.on('data', () => {})
   child.send({mode, args})
-  const waitFor = async (pred, ms = 20000) => {
+  const waitFor = async (pred, ms = 120000) => {
     const t0 = Date.now()
     while (Date.now() - t0 < ms) {
       const m = events.find(pred)

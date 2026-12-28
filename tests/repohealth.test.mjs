@@ -34,7 +34,7 @@ function fixture() {
   G(secret, 'worktree', 'add', '-q', '-b', 'sw', join(wts, 'secretwt'))
   mk('beta')   // a second, boring repository
   mkdirSync(join(root, 'plain'))                       // no repository
-  return {base, root, alpha, wts, cfg: stale => ({reconcile: {projects_root: root, classified: ['secret*']}, repo_health: {stale_days: stale}})}
+  return {base, root, alpha, wts, cfg: stale => ({reconcile: {projects_root: root, classified: ['secret*']}, repo_health: {stale_days: stale, scan_budget_ms: 600000}})}   // the 2.5 s default is a report bound: a loaded host would truncate the sizes asserted here
 }
 const snapshot = f => {
   const out = []
