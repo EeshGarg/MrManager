@@ -5,11 +5,12 @@ import {EventEmitter} from 'node:events'
 import {leaseRun} from '../lib/leaserun.mjs'
 import {leaseRunSplit, localRunSplit} from '../lib/argsplit.mjs'
 
-function rig({decision = 'granted', states = [], failRenew = false, code = 0, spawnThrows = false} = {}) {
+function rig({decision = 'granted', states = [], failRenew = false, code = 0, spawnThrows = false, answers = []} = {}) {
   const log = [], ticks = []
   let clock = 0, child
   const callOp = async (name, a) => {
     log.push([name, a])
+    if (name === 'lease_request' && answers.length) return answers.shift()
     if (name === 'lease_request') return decision === 'denied' ? {ok: false, decision, reasons: ['insufficient_memory']} : {ok: true, decision, lease: {id: 7, state: decision === 'granted' ? 'active' : 'queued'}}
     if (name === 'lease_list') return {leases: [{id: 7, state: states.shift() ?? 'active'}]}
     if (name === 'lease_renew') { if (failRenew) throw Object.assign(Error('x'), {code: 'E_UNAVAILABLE'}); return {ok: true, state: 'yield_requested'} }
@@ -41,6 +42,26 @@ test('denied: nothing runs, nothing to release; unknown telemetry or low memory 
   const r = rig({decision: 'denied'}), out = await leaseRun(base(r))
   assert.deepEqual([out.ok, out.refused, out.exit, out.reasons], [false, 'lease_denied', 3, ['insufficient_memory']])
   assert.equal(r.child, undefined); assert.ok(!names(r).includes('lease_release'))
+})
+
+test('a passing denial (no measurement yet, below the memory floor) is asked again within --wait; others end at once', async () => {
+  const unk = {ok: false, decision: 'denied', reasons: ['telemetry_unknown']}, floor = {ok: false, decision: 'denied', reasons: ['memory_floor']}
+  let r = rig({answers: [unk, floor]}), p = leaseRun({...base(r), wait_s: 60, poll_s: 5})
+  await new Promise(x => setTimeout(x, 5)); r.finish(0)
+  let out = await p
+  assert.equal(out.ok, true)
+  assert.equal(names(r).filter(n => n === 'lease_request').length, 3, 'asked again after each passing denial, then granted')
+  // The daemon keeps saying no: the run gives up when --wait is spent, never runs, and never assumes capacity.
+  r = rig({answers: Array(100).fill(unk)})
+  out = await leaseRun({...base(r), wait_s: 20, poll_s: 5})
+  assert.deepEqual([out.ok, out.refused, out.reasons, out.exit], [false, 'lease_denied', ['telemetry_unknown'], 3])
+  assert.equal(names(r).filter(n => n === 'lease_request').length, 5, 'asked at 0, 5, 10, 15 and 20 s, never past --wait')
+  assert.equal(r.child, undefined)
+  // A mixed or non-passing reason is not retried.
+  r = rig({answers: [{ok: false, decision: 'denied', reasons: ['telemetry_unknown', 'exceeds_capacity']}]})
+  out = await leaseRun({...base(r), wait_s: 60, poll_s: 5})
+  assert.equal(names(r).filter(n => n === 'lease_request').length, 1)
+  assert.equal(out.refused, 'lease_denied')
 })
 
 test('queued: waits renewing the request, runs when promoted; times out by releasing the queued request', async () => {
