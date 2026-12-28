@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.6 - 2026-12-28
 - New (mail worker, opt-in, default off): `mr mail` drafts replies to labelled Gmail mail with one locked-down Claude run per email and saves them as drafts. It cannot send, label or delete. Owner controls: on, off, stop, pause, lanes, daily limit, retry, skip, dry run, plus automatic stop after repeated failures. The daemon is unchanged. See docs/MAIL.md.
 
 ## 0.18.5 - 2026-12-28
