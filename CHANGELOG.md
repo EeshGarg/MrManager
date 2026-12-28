@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.18.9 - 2026-12-28
 - Fix (client): every request to the daemon now uses its own connection (CLI/MCP client and keeper). A caller that blocked for seconds between requests (git, DPAPI through PowerShell) could reuse a pooled socket the daemon had already closed as idle, and the request failed as "daemon not reachable" (ECONNRESET).
 - Change (slow hosts): `register` may now take up to 60 s before the client gives up (was 10 s); the daemon runs several git processes for it. A started daemon that is still running may take up to 60 s to answer before `daemon start` reports failure (was about 10 s); a daemon that exits is still reported as soon as it exits.
 - New (repo health): `repo_health.scan_budget_ms` sets the time budget of the generated-directory scan (default 2500, unchanged).
