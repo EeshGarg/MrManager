@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {execFileSync, spawn} from 'node:child_process'
 import {mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync} from 'node:fs'
 import {createServer} from 'node:net'
+import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {apply, start, close, baseline, reroster, phase} from './council.mjs'
@@ -12,6 +13,19 @@ import {validate} from './lib/schema.mjs'
 import {OPS} from './lib/ops.mjs'
 import {parseCodexLine} from './lib/telemetry.mjs'
 import {redactRemote} from './lib/identity.mjs'
+
+// Raw HTTP for the wire-level checks, one connection per request (agent: false sends Connection: close). Global fetch pools
+// keep-alive sockets, and the synchronous CLI calls between requests block this event loop for seconds: the daemon closes the
+// idle socket (5 s default) without fetch noticing, the next request reuses it and fails with ECONNRESET under load.
+const rawFetch = (url, {method = 'GET', headers = {}, body} = {}) => new Promise((resolve, reject) => {
+  const r = request(url, {method, headers, agent: false}, resp => {
+    let d = ''; resp.setEncoding('utf8'); resp.on('data', c => { d += c })
+    resp.on('end', () => resolve({status: resp.statusCode, json: async () => JSON.parse(d)}))
+  })
+  r.on('error', reject)
+  if (body != null) r.write(body)
+  r.end()
+})
 
 const roster = {a: {weight: 60, floor: 30}, b: {weight: 25, floor: 10}, c: {weight: 15, floor: 5}}
 const plan = {epoch: 0, shares: {a: 40, b: 40, c: 20}, reason: 'test'}
@@ -123,7 +137,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   let mcpProc = null
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.18.2', JSON.stringify(ins))
+    assert.equal(ins.installed, '0.18.3', JSON.stringify(ins))
     // Readiness, not a point-in-time read: install reports whether the daemon answered within its start window and
     // discovery.json is published by the daemon itself after it listens (see docs/KNOWN-ISSUES.md). Bounded wait.
     let disc
@@ -204,22 +218,22 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
     // Idempotent mutation replay over raw HTTP.
     const key = readFileSync(join(root, 'config', 'credentials', `project-${ids.a}.secret`), 'utf8')
     const tok = JSON.parse(key).value
-    const post = () => fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
+    const post = () => rawFetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e1', tokens: 100, tasks: 2})}).then(r => r.json())
     const p1 = await post()
     assert.equal(p1.data?.recorded, true, 'report: ' + JSON.stringify(p1))
     assert.equal((await post()).data.replayed, true)
     // Review regressions: same key + different arguments conflicts; enrollment cannot rotate an existing key.
-    const post2 = await fetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e2', tokens: 7})}).then(r => r.json())
+    const post2 = await rawFetch(`http://127.0.0.1:${port}/v1/report`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + tok, 'Idempotency-Key': 'k1'}, body: JSON.stringify({event: 'e2', tokens: 7})}).then(r => r.json())
     assert.equal(post2.error?.code, 'E_CONFLICT', 'report2: ' + JSON.stringify(post2))
     const enroll = JSON.parse(readFileSync(join(root, 'config', 'credentials', 'enroll.secret'), 'utf8')).value
-    const hijack = await fetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: A, provider: 'claude', session: 'x1'})}).then(r => r.json())
+    const hijack = await rawFetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: A, provider: 'claude', session: 'x1'})}).then(r => r.json())
     assert.equal(hijack.data?.status, 'KEY_EXISTS', 'hijack: ' + JSON.stringify(hijack))
     assert.equal(hijack.data.key, null)
     const hA = installed(A, 'health')
     assert.equal(hA.project, ids.a, 'original key still valid: ' + JSON.stringify(hA))
-    const unc = await fetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: '\\\\server\\share', provider: 'claude', session: 'x2'})}).then(r => r.json())
+    const unc = await rawFetch(`http://127.0.0.1:${port}/v1/register`, {method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + enroll}, body: JSON.stringify({root: '\\\\server\\share', provider: 'claude', session: 'x2'})}).then(r => r.json())
     assert.equal(unc.error.code, 'E_INVALID')
-    assert.equal((await fetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
+    assert.equal((await rawFetch(`http://127.0.0.1:${port}/v1/health`, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'})).status, 401)
     assert.equal(installed(A, 'economics').self_reported.rows[0].tokens_per_task, 50)
     assert.ok(installed(A, 'checkpoint', '--label', 'pause', '--summary', 'halfway').id)
     assert.equal(installed(A, 'channel').configured, false)
