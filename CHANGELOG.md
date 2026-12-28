@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.18.8 - 2026-12-28
+- Change (`mr lease-run`): a lease denied only for a passing condition, `telemetry_unknown` (no measurement yet, for example just after a daemon restart) or `memory_floor`, is requested again every poll interval until `--wait` is spent, instead of ending at once. The daemon still decides each request; unknown telemetry is never treated as free capacity, and any other denial still ends the run immediately. Test in `tests/lease-run.test.mjs`.
+
 ## 0.18.7 - 2026-12-28
 - Change (declared liveness, Q0037): the largest `ttl_s` a `heartbeat` (and `mr beat --ttl`) accepts is now 900 s, down from 3600 s; larger values are rejected. `mr lease-run` with a longer lease ttl declares 900 s of liveness and renews at least every 300 s. Resource-lease and compute-lease ttl limits are unchanged.
 - Change (remote jobs, Q0086): a job result keeps the last 50 redacted output lines, up from 15. The scheduler's diagnosis item takes its failing test names from this tail (still at most 8).
