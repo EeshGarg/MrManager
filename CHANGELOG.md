@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.18.4 - 2026-12-28
+- New (browser hold): per-project, expiring, owner-only exemptions from the global browser hold (`browser_hold_exempt_set {project, on, reason, ttl_s?}`; default 24 h, max 7 d). The global hold stays on for every other project, and the one-browser and no-fresh-profile rules still apply. Switching the hold on, an authentication-breaker trip, or a breaker restored open at startup revokes every exemption; a new exemption is refused while the breaker is not closed. `browser_hold` and `status` list exemptions; `browser_hold` reports `held_for_caller`. Schema 13 adds the `browser_hold_exempt` table (a backup is taken before migration). Tests in `tests/leases.test.mjs` and `tests/incident-wiring.test.mjs`; docs in `docs/LEASES.md`.
+
 ## 0.18.3 - 2026-12-27
 - New (tooling): `tools/testcache.mjs`, the Node side of the shared `rapidfire.testcache/1` test-result cache (bill 2026-12-27T07:00Z/major#1). A test file whose inputs hash to a recorded pass is skipped; anything untraceable fails closed and runs; files run one at a time behind a 1.5 GiB RAM floor; environment values are stored as hashes only. Tests in `tests/testcache.test.mjs`; usage in DevOps.md.
 - Fix (CLI): `mr beat` and `mr lease-run` failed with E_INTERNAL "cli is not defined" whenever no `--session` (or `MRM_REP_SESSION`) was given: the default session id lost its string quotes. Regression test in `tests/regression-cli.test.mjs`.

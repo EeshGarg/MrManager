@@ -39,7 +39,7 @@ test('migration constant is self-contained and creates the tables once', () => {
   for (const t of ['providers', 'assignments', 'assignment_coordinator']) assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(t), t)
   assert.equal(MIGRATIONS.length, SCHEMA_VERSION + 1)
   assert.equal(MIGRATIONS[11], MIGRATION_SQL_ASSIGNMENTS)
-  assert.equal(MIGRATIONS[SCHEMA_VERSION], MIGRATION_SQL_PAID_FLAGS)
+  assert.equal(MIGRATIONS[12], MIGRATION_SQL_PAID_FLAGS)
 })
 
 test('provider defaults: every allowance source is unknown and nothing is hard-coded', () => {

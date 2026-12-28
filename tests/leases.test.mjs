@@ -241,8 +241,9 @@ test('input validation', () => {
 })
 
 test('OPS_FRAGMENT and handlers', () => {
-  assert.deepEqual(Object.keys(L.OPS_FRAGMENT), ['lease_request', 'lease_renew', 'lease_release', 'lease_list', 'lease_admit', 'browser_hold', 'browser_hold_set'])
-  for (const [k, o] of Object.entries(L.OPS_FRAGMENT)) if (k !== 'browser_hold_set') assert.notEqual(o.auth, 'owner')   // only the hold switch is owner-only
+  assert.deepEqual(Object.keys(L.OPS_FRAGMENT), ['lease_request', 'lease_renew', 'lease_release', 'lease_list', 'lease_admit', 'browser_hold', 'browser_hold_set', 'browser_hold_exempt_set'])
+  for (const [k, o] of Object.entries(L.OPS_FRAGMENT)) if (!['browser_hold_set', 'browser_hold_exempt_set'].includes(k)) assert.notEqual(o.auth, 'owner')   // only the hold switches are owner-only
+  assert.equal(L.OPS_FRAGMENT.browser_hold_exempt_set.auth, 'owner')
   validate(L.OPS_FRAGMENT.lease_request.input, {priority: 0, purpose: 'gate', cpu_pct: 50, io: 'high', ttl_s: 3600})
   assert.throws(() => validate(L.OPS_FRAGMENT.lease_request.input, {priority: 0, purpose: 'x', ttl_s: 3601}), {code: 'E_INVALID'})
   assert.throws(() => validate(L.OPS_FRAGMENT.lease_request.input, {priority: 0, purpose: 'x', command: 'rm'}), {code: 'E_INVALID'})
@@ -480,4 +481,66 @@ test('browser ops schemas and handlers', () => {
   assert.equal(h.browser_hold_set({}, {on: false, reason: 'verified in disposable env'}).on, false)
   assert.equal(h.lease_request({project: 'alpha'}, ok).decision, 'granted')
   assert.equal(h.lease_request({project: 'beta'}, ok).decision, 'queued')
+})
+// ---- per-project browser-hold exemptions (V5) ----
+function setup5() { const c = setup4(); c.db.exec(L.MIGRATION_SQL_V5); return c }
+
+test('exemption lifts the hold for that project only; others stay held', () => {
+  const c = setup5()
+  const x = L.setBrowserExemption(c.db, {project: 'alpha', on: true, reason: 'owner: alpha only', by: 'owner', now: c.clock.t})
+  assert.equal(x.expires, c.clock.t + L.EXEMPT_TTL_DEFAULT_S); assert.equal(x.hold.on, true)
+  assert.equal(L.browserHold(c.db).on, true)                                           // the global hold is untouched
+  assert.equal(breq(c, {}).decision, 'granted')
+  const b = breq(c, {project: 'beta'})
+  assert.equal(b.decision, 'denied'); assert.deepEqual(b.reasons, ['browser_hold'])
+  assert.equal(L.admit(c.db, {project: 'alpha', priority: 3, heavy: false, class: 'browser', now: c.clock.t}).ok, true)
+  assert.equal(L.admit(c.db, {project: 'beta', priority: 3, heavy: false, class: 'browser', now: c.clock.t}).reason, 'browser_hold')
+  assert.equal(L.browserHeldFor(c.db, undefined, c.clock.t), true)                    // no project => held
+})
+
+test('exemptions expire, keep the one-browser policy, and fail safe without the table', () => {
+  const c = setup5()
+  L.setBrowserExemption(c.db, {project: 'alpha', on: true, reason: 'r', by: 'owner', ttl_s: 60, now: c.clock.t})
+  const fresh = breq(c, {browser_reuse: false})
+  assert.deepEqual(fresh.reasons, ['fresh_profile_per_test_disallowed'])              // policy checks still apply
+  c.clock.t += 61
+  assert.deepEqual(breq(c, {}).reasons, ['browser_hold'])
+  assert.deepEqual(L.browserExemptions(c.db, c.clock.t), [])
+  assert.throws(() => L.setBrowserExemption(c.db, {project: 'alpha', on: true, reason: 'r', by: 'o', ttl_s: L.EXEMPT_TTL_MAX_S + 1, now: 1}), {code: 'E_INVALID'})
+  assert.throws(() => L.setBrowserExemption(c.db, {project: 'Bad Name', on: true, reason: 'r', by: 'o', now: 1}), {code: 'E_INVALID'})
+  const v4 = setup4()
+  assert.throws(() => L.setBrowserExemption(v4.db, {project: 'alpha', on: true, reason: 'r', by: 'o', now: 1}), /MIGRATION_SQL_V5/)
+  assert.equal(L.browserHeldFor(v4.db, 'alpha', 1), true)
+})
+
+test('switching the hold on revokes every exemption; removing one re-holds that project', () => {
+  const c = setup5()
+  L.setBrowserExemption(c.db, {project: 'alpha', on: true, reason: 'r', by: 'owner', now: c.clock.t})
+  L.setBrowserExemption(c.db, {project: 'beta', on: true, reason: 'r', by: 'owner', now: c.clock.t})
+  assert.deepEqual(L.setBrowserExemption(c.db, {project: 'beta', on: false, reason: 'done', by: 'owner', now: c.clock.t}).exemptions.map(e => e.project), ['alpha'])
+  const h = L.setBrowserHold(c.db, {on: true, reason: 'authwatch: trip', by: 'authwatch', now: c.clock.t})
+  assert.deepEqual(h.revoked_exemptions, ['alpha'])
+  assert.deepEqual(breq(c, {}).reasons, ['browser_hold'])
+})
+
+test('queued browser lease of an exempt project is promoted; a held project is not', () => {
+  const c = setup5()
+  L.setBrowserExemption(c.db, {project: 'alpha', on: true, reason: 'r', by: 'owner', now: c.clock.t})
+  assert.equal(breq(c, {}).decision, 'granted')
+  const q = breq(c, {session: 's2'})
+  assert.equal(q.decision, 'queued'); assert.ok(q.reasons.includes('browser_concurrency'))
+  L.release(c.db, c.base({project: 'alpha', id: 1}))
+  assert.equal(c.db.prepare('SELECT state FROM leases WHERE id=?').get(q.lease.id).state, 'active')
+})
+
+test('exempt op schema and handlers report exemptions read-only', () => {
+  const ops = L.OPS_FRAGMENT
+  validate(ops.browser_hold_exempt_set.input, {project: 'alpha', on: true, reason: 'owner', ttl_s: 3600})
+  assert.throws(() => validate(ops.browser_hold_exempt_set.input, {project: 'alpha', on: true, reason: 'x', ttl_s: 30}))
+  const c = setup5()
+  const h = L.createHandlers({db: c.db, now: () => 2000, hw: () => sample()})
+  assert.equal(h.browser_hold_exempt_set({}, {project: 'alpha', on: true, reason: 'owner'}).exempt, true)
+  const v = h.browser_hold({project: 'beta'})
+  assert.equal(v.on, true); assert.deepEqual(v.exemptions, [{project: 'alpha', expires: 2000 + L.EXEMPT_TTL_DEFAULT_S}]); assert.equal(v.held_for_caller, true)
+  assert.equal(h.browser_hold({project: 'alpha'}).held_for_caller, false)
 })
