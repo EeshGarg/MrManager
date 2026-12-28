@@ -24,6 +24,8 @@ function freePort() {
   })
 }
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+// For the losing side of a race only: unref'd, so a generous bound does not keep the test process alive after the event arrived.
+const bound = ms => new Promise(r => setTimeout(r, ms).unref())
 
 export const codeOf = fn => { try { fn(); return null } catch (e) { return e.code ?? 'THROWN:' + e.message } }
 
@@ -126,12 +128,12 @@ export async function sandbox({council = {}, telemetry = {}, tag = 'mr-adv-', di
         async stop() {
           if (child.exitCode === null && child.signalCode === null) {
             try { await sb.api(owner, 'shutdown', {}) } catch {}
-            await Promise.race([exited, sleep(30000)])
+            await Promise.race([exited, bound(30000)])
             if (child.exitCode === null && child.signalCode === null) child.kill()
           }
-          await Promise.race([exited, sleep(5000)])
+          await Promise.race([exited, bound(5000)])
         },
-        async kill() { child.kill('SIGKILL'); await Promise.race([exited, sleep(5000)]) }}
+        async kill() { child.kill('SIGKILL'); await Promise.race([exited, bound(5000)]) }}
       daemons.push(d)
       // Waits for the ready line or an exit; the bound only separates a hang from a slow host.
       for (const deadline = Date.now() + 120000; Date.now() < deadline;) {

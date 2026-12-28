@@ -19,6 +19,8 @@ const listenOn = port => new Promise((ok, fail) => {
 })
 const readJson = f => JSON.parse(readFileSync(f, 'utf8'))
 const sleep = ms => new Promise(r => setTimeout(r, ms))
+// For the losing side of a race only: unref'd, so a generous bound does not keep the test process alive after the event arrived.
+const bound = ms => new Promise(r => setTimeout(r, ms).unref())
 
 // A port with nine free successors, below the OS-assigned (ephemeral) range: a configured port taken from that range has its
 // successors handed out to whatever else asks for a port meanwhile, such as a second copy of this suite.
@@ -35,7 +37,7 @@ async function quietPort() {
 // sb.stop() talks to the configured port; a fallback daemon is stopped through discovery like any client.
 async function stopVia(sb, d) {
   try { await call(sb.paths, 'shutdown', {}, {token: sb.owner}) } catch {}
-  await Promise.race([d.exited, sleep(60000)])
+  await Promise.race([d.exited, bound(60000)])
 }
 
 // A second `daemon run` against the same sandbox; resolves with its exit code.
@@ -44,7 +46,7 @@ function secondDaemon(sb) {
   let out = ''
   child.stdout.on('data', d => out += d); child.stderr.on('data', d => out += d)
   const done = new Promise(r => child.once('exit', code => r(code)))
-  return {child, out: () => out, done: Promise.race([done, sleep(120000).then(() => { child.kill(); return 'timeout' })])}
+  return {child, out: () => out, done: Promise.race([done, bound(120000).then(() => { child.kill(); return 'timeout' })])}
 }
 
 test('fallbackPorts: configured, +1..+9, then OS-assigned; loopback only; can be disabled', () => {
