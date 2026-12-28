@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- New (mail worker, opt-in, default off): `mr mail` drafts replies to labelled Gmail mail with one locked-down Claude run per email and saves them as drafts. It cannot send, label or delete. Owner controls: on, off, stop, pause, lanes, daily limit, retry, skip, dry run, plus automatic stop after repeated failures. The daemon is unchanged. See docs/MAIL.md.
+
 ## 0.18.5 - 2026-12-28
 - Fix (compute scheduler, safety): automatic dispatch no longer sends a project whose `max_classification` is L2 or above, even to an L2 worker. That matches docs/MRLAN.md ("L2+ is never dispatched automatically") and the owner's rule against auto-dispatching classified repositories. Manual sends are unchanged. Automatic dispatch was and stays off by default, so no job had gone out under the old rule. Test in `tests/compute-scheduler.test.mjs`.
 - Change (org propagation): the `org_directives` requirement is also met by a current block in the untracked `CLAUDE.local.md`, which sessions read too, so public repositories can keep it out of tracked files. Repair still targets `CLAUDE.md` and only with `--apply`. Test in `tests/org-propagation.test.mjs`.

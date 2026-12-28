@@ -61,6 +61,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
   mr fleet-run --worker W --root REPO --job smoke|demo|install|test|build|validate|check     (owner only, CLI only: gates, send, run, ledger row)
   mr local-run [--kind test|build|check|validate|smoke|demo|install] [--root DIR] [--label LABEL] [--json] -- <program> [args...]
       (owner only, CLI only: runs the program here without a shell, inherits output, exits with its code, gates on the coordinator memory limit, records one local ledger row; name npm.cmd, not npm)
+  mr mail on|off|stop|pause|run|status|...     (opt-in: drafts replies to new mail, never sends; mr mail help)
   mr daemon start|stop|restart|status|run      mr mcp [--provider claude|codex] [--root DIR]
   mr mcp-config [--root DIR] [--provider claude|codex] [--write] [--force]   (print/write project-level MCP config)
   mr onboard [--provider claude|codex]         mr doctor | repair | verify | migrate | rollback | uninstall
@@ -159,6 +160,7 @@ async function main() {
     process.exitCode = exit
     return
   }
+  if (cmd === 'mail') { const {mailCommand} = await import('./lib/mailcli.mjs'); return mailCommand(paths, rest, flags, print) }
   if (cmd === 'blockers') return print(await op('work_blockers'))
   if (cmd === 'keeper') return keeperCommand(rest[0] ?? 'status')
   if (['install', 'upgrade', 'uninstall', 'rollback', 'verify', 'repair', 'doctor', 'migrate'].includes(cmd)) {
