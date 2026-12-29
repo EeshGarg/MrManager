@@ -139,29 +139,46 @@ test('a leader is confirmed from the time a request was SENT, not from the time 
   } finally { clearInterval(watch); c.end() }
 })
 
-// An append with unconfirmed entries is under way when the leader compacts its log and sends a snapshot that ends before them. If both are open at once,
-// the snapshot arrives second and wipes entries that already counted towards the majority.
-for (const live of [false, true]) test(`no snapshot is sent beside an append that is still under way (${live ? 'voters on the live version' : 'this version'})`, async () => {
-  const ids = ['a', 'b', 'c']
-  const c = await cluster(ids, {old: live ? ['b', 'c'] : [], rpc: 3000, timing: {electionMin: 3000, electionSpread: 300, standbyDelay: 60000, compactAt: 5}})
+// Three voters; every delivery and answer to b is given by hand. An append with twelve entries is open to b, c confirms six, the leader compacts at six.
+// A snapshot sent beside that append may arrive after it: b, which had confirmed twelve, would be left with six. If nothing is sent, that is right too.
+for (const first of ['append', 'snapshot']) for (const old of [[], ['b']]) test(`a voter keeps what it confirmed when a snapshot and an open append cross, ${first} first (${old.length ? 'voter on the live version' : 'this version'})`, async t => {
+  const c = await cluster(['a', 'b', 'c'], {old, rpc: Infinity, timing: {heartbeat: 100, electionMin: 60000, electionSpread: 100, proposeTimeout: 90000, compactAt: 5}})
   try {
-    const a = c.nodes.a; a.deadline = 0
-    await until(() => a.role === 'leader', 'a leads'); await c.propose(task('first')); await sleep(300)
-    const top = a.last; let burst = true
-    c.fate = (from, to, m) => {
-      if (from !== 'a') return {}
-      if (to === 'c') return m.entries?.length && m.entries.at(-1).idx > top + 6 ? {there: null} : {}   // c confirms only the first six
-      return {there: m.type === 'snapshot' ? 350 : burst ? 150 : 700}
+    const {a, b, c: third} = c.nodes, quiet = () => {}, direct = async (to, m) => JSON.parse(JSON.stringify(await c.nodes[to].receive('a', JSON.parse(JSON.stringify(m)))))
+    a.deadline = 0; await until(() => a.role === 'leader', 'a leads'); let k = 0
+    do await c.propose(task('w' + k++)); while (a.last !== a.base)
+    await until(() => b.applied === a.last && third.applied === a.last, 'in step'); await sleep(250)
+    const top = a.last, open = []; let release; const held = new Promise(r => { release = r })
+    a.send = (to, m) => {
+      const copy = JSON.parse(JSON.stringify(m)), last = m.entries?.at(-1)?.idx ?? 0
+      if (to === 'b') return new Promise(ok => open.push({m: copy, ok}))
+      if (last > top + 6) return new Promise(quiet)
+      const r = direct(to, copy); return last === top + 6 ? held.then(() => r) : r
     }
-    const all = Array.from({length: 12}, (_, i) => a.propose(task('n' + i)).then(() => {}, () => {})); await sleep(20); burst = false
-    await sleep(2500); c.fate = () => ({}); await Promise.all(all)
-    await until(() => ids.every(i => c.nodes[i].applied >= top + 12), 'all converge'); assert.deepEqual([...new Set(c.bad)], [])
+    for (let i = 1; i <= 6; i++) a.propose(task('e' + i)).catch(quiet)
+    await until(() => third.last === top + 6, 'c stores six'); for (let i = 7; i <= 12; i++) a.propose(task('e' + i)).catch(quiet)
+    await sleep(600); const append = open.find(o => o.m.entries?.at(-1)?.idx === top + 12); release()
+    if (!append) { assert.equal(open.length, 1); return t.skip('this version has only one request open at a time, so nothing can cross') }
+    await until(() => a.base === top + 6, 'compacted'); await sleep(1000)
+    const snapshot = open.find(o => o.m.type === 'snapshot')
+    for (const o of first === 'append' ? [append, snapshot] : [snapshot, append]) if (o) { o.ok(await direct('b', o.m)); await sleep(20) }
+    const disk = b.store.log().at(-1)?.idx ?? b.store.get('snap').idx
+    assert.equal(a.commit, top + 12); assert.ok(disk >= a.peer('b').match, `b holds ${disk - top}, the leader counts ${a.peer('b').match - top}`)
   } finally { c.end() }
 })
 
-test('leases under stalls: no task is given away before its lease has run out, fences grow, an old fence is refused', async () => {
+test('a voter behind the compaction point gets its snapshot although every answer takes longer than a heartbeat', async () => {
+  let off = true
+  const c = await cluster(['a', 'b', 'c'], {rpc: 5000, timing: {heartbeat: 100, electionMin: 3000, standbyDelay: 60000, compactAt: 5}, fate: (from, to) => from === 'a' && to === 'b' ? off ? {there: null} : {there: 125, back: 125} : {}})
+  try {
+    c.rpc = 250; const {a, b} = c.nodes; a.deadline = 0; await until(() => a.role === 'leader', 'a leads'); for (let i = 0; i < 12; i++) await c.propose(task('t' + i))
+    off = false; c.rpc = 5000; await until(() => b.applied >= a.applied, 'caught up', 8000); assert.deepEqual([...new Set(c.bad)], [])
+  } finally { c.end() }
+})
+
+for (const old of [[], ['b']]) test(`leases under stalls: no task is given away before its lease has run out, fences grow, an old fence is refused (${old.length ? 'one voter on the live version' : 'this version'})`, async () => {
   let stall = false; const ttl = 1000
-  const c = await cluster(['a', 'b'], {voters: ['a', 'b', 'c'], old: ['b'], fate: (from, to) => to === 'c' || stall ? {there: null} : {}})
+  const c = await cluster(['a', 'b'], {voters: ['a', 'b', 'c'], old, fate: (from, to) => to === 'c' || stall ? {there: null} : {}})
   const flip = setInterval(() => { stall = true; setTimeout(() => { stall = false }, 330) }, 1700)
   try {
     await c.propose(task('x', {max_attempts: 20})); const got = []
@@ -173,6 +190,26 @@ test('leases under stalls: no task is given away before its lease has run out, f
     const old = got[0]; assert.equal((await c.propose({op: 'finish', id: 'f', node: old.node, task: 'x', fence: old.fence, success: true})).code, 'E_FENCED')
     assert.ok(Object.keys(c.leaders).length > 1, 'the scheduler changed meanwhile'); assert.deepEqual([...new Set(c.bad)], [])
   } finally { clearInterval(flip); c.end() }
+})
+
+// A voter may answer the node it still takes for its scheduler: by asking, that node says that it no longer is one. Nobody else gains anything by that.
+test('asked by its own former scheduler: late, repeated and restarted requests give at most one vote per term and unseat nobody', async () => {
+  const c = await cluster(['b'], {voters: ['a', 'b', 'c'], timing: {electionMin: 60000}, fate: () => ({there: null})})
+  try {
+    const n = c.nodes.b, hard = () => n.store.get('hard'), ask = (from, type, term, lastIdx = 1, lastTerm = 5) => n.receive(from, {type, term, lastIdx, lastTerm})
+    const beat = (from, term) => n.receive(from, {type: 'append', term, prevIdx: 1, prevTerm: 5, entries: [], commit: 1})
+    n.receive('a', {type: 'append', term: 5, prevIdx: 0, prevTerm: 0, entries: [{idx: 1, term: 5, cmd: {op: 'lead', node: 'a', t: 1}}], commit: 1})
+    ask('a', 'prevote', 6); assert.deepEqual([n.term, n.leader], [5, 'a'], 'a pre-vote changes nothing, whatever is answered')
+    for (const type of ['prevote', 'vote']) assert.equal(ask('c', type, 6).granted, false, 'a third machine is still refused: ' + type)
+    assert.equal(ask('a', 'vote', 6, 0, 0).granted, false, 'its log is checked all the same')
+    beat('a', 7); const before = hard()   // a leads term 7; its old requests arrive now, twice
+    for (let i = 0; i < 2; i++) { for (const t of [5, 6]) assert.equal(ask('a', 'vote', t).granted, false); for (const t of [6, 7]) assert.equal(ask('a', 'prevote', t).granted, false) }
+    assert.deepEqual(hard(), before); assert.equal(n.leader, 'a')
+    ask('a', 'vote', 7); assert.equal(n.term, 7); assert.equal(ask('c', 'vote', 7).granted, false); assert.ok([null, 'a'].includes(hard().votedFor))
+    beat('a', 7); assert.equal(n.leader, 'a')
+    n.leader = null; n.heard = -Infinity; assert.equal(ask('c', 'vote', 8).granted, true); n.leader = 'a'; n.heard = performance.now()   // it voted for c in term 8
+    assert.equal(ask('a', 'vote', 8).granted, false, 'never a second vote in a term'); assert.deepEqual(hard(), {term: 8, votedFor: 'c'})
+  } finally { c.end() }
 })
 
 test('nothing is answered before it is on disk, a vote that cannot be stored is not given, and a third machine cannot unseat a scheduler that was just heard', async () => {
