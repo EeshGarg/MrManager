@@ -28,7 +28,8 @@ How the owner and the sessions on the three machines ship one version together. 
 
 Update one machine at a time, in this order: machines that are not the scheduler, then the scheduler.
 
-1. `mr fed status`: `quorum.voters_connected` must equal the number of voters, and `scheduler` must name a member.
+1. `mr fed status`: `quorum.voters_connected` must equal the number of voters, and `scheduler` must name a member. Look on every voter: each counts
+   only the voters linked to itself, and so does `sync`.
 2. In a checkout of the shared branch: `node mr.mjs fed sync`, then `node mr.mjs fed sync --apply`. **Checked:** one member at a time, quorum before the
    update, the running commit and contact with the scheduler after it.
 3. `mr fed status` again on another machine: all voters connected, one scheduler. Only then start with the next machine. If this is not so, stop and repair it first.
@@ -42,5 +43,6 @@ A member older than 0.19.0 has no `sync`: install that first version with `fed-u
   `node mr.mjs fed install --keep-autostart` there. Configuration, key, limits and ledger stay. For a version before 0.19.0 the option does not exist: use
   `mr fed install`, and on a machine with a boot task check afterwards that the task is still there.
 - Do not run `sync --apply` afterwards: it would install the same release again, because it always takes the highest tag. Revert the fault on the shared
-  branch and release it under a higher version. Never move or reuse a tag; members refuse a moved one.
+  branch and release it under a higher version. Never move or reuse a tag: only a checkout that already
+  fetched the old tag refuses the moved one; any other, such as a fresh clone, installs it without notice.
 - Tell the other machines (`mr fed tell all --text ...`) what was rolled back and why.

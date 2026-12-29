@@ -17,7 +17,7 @@ const port = () => new Promise(ok => { const s = createServer(); s.listen(0, '12
 const T = '2026-01-02T03:04:05', KEY = n => `msg.b.00000000-0000-0000-0000-00000000000${n}`
 const msg = (n, body = {}) => ({type: 'directive', key: KEY(n), node: 'a', t: 1, body: {to: 'b', text: 'x', receipt: true, ...body}})
 const receipt = (n, state) => ({type: 'directive', key: 'ack.b.' + KEY(n).slice(-36), node: 'b', t: 2, body: {m: KEY(n), state}})
-// a: this member and scheduler. b: linked. c: no link here, but it reports to the scheduler. d: gone.
+// a: this member and scheduler. b: linked. c: a learner that has just reported and is gone since. d: gone.
 function snap() {
   return {s: {id: 'a', version: '2', started: T, scheduling: true, scheduler: 'a', members: {voters: ['a', 'b', 'd'], learners: ['c']}, quorum: {need: 2, voters_connected: 2, automatic_failover: true}, log: {commit: 5}, outbox: 0, unanswered: [], running: [{id: 'l1', local: true, operation: null}],
     nodes: {a: {version: '2', seen: 900000, running: 1}, b: {version: '1', seen: 890000, running: 3}, c: {version: '2', started: T, seen: 880000, running: 0}, d: {version: '1', seen: 100000, running: 0}},
@@ -30,13 +30,49 @@ test('board: one row per member and link; what this member cannot know is unknow
   assert.deepEqual(Object.keys(rows), ['member a', 'member b', 'member c', 'member d', 'link a-b', 'link a-c', 'link a-d'])
   assert.deepEqual(rows['member a'], {who: 'member a', status: 'up, scheduler', since: at, version: '2', 'last contact': 'this machine', 'waiting messages': 'none', 'running work': 'local job'})
   assert.deepEqual(rows['member b'], {who: 'member b', status: 'up, voter', since: 'unknown', version: '1', 'last contact': 'now', 'waiting messages': '1 unread, 1 unanswered', 'running work': 'hash_tree (photos), 2 more'})
-  assert.equal(rows['member c'].status, 'up, no direct link, learner'); assert.equal(rows['member c']['last contact'], 'through the scheduler')
+  assert.equal(rows['member c'].status, 'no contact, learner', 'members report to the scheduler itself: without contact here a recent record proves nothing'); assert.equal(rows['member c']['last contact'], 'none since start'); assert.equal(rows['member c']['running work'], 'unknown')
+  const f = snap(); f.s.scheduler = 'b'; f.tasks[0].node = 'c'; f.s.peers.c.reported_after = T   // a follower that hears the scheduler b
+  const seen = Object.fromEntries(boardRows(f).map(r => [r.who, r])); assert.equal(seen['member c'].status, 'no direct link, learner'); assert.equal(seen['member c']['last contact'], `last heard after ${at}, by the scheduler`); assert.equal(seen['member c']['running work'], 'holds hash_tree (photos)')
+  delete f.s.peers.c.reported_after; assert.equal(boardRows(f).find(r => r.who === 'member c')['last contact'], 'none since start', 'an older local member does not say it')
   assert.equal(rows['member d'].status, 'no contact, voter'); assert.equal(rows['member d']['last contact'], at)
   assert.deepEqual(['link a-b', 'link a-c', 'link a-d'].map(k => rows[k].status + ' ' + rows[k].since), ['connected ' + at, 'never connected ' + at, 'down ' + at])
   const cut = snap(); cut.s.scheduling = false; cut.s.scheduler = null
   const alone = Object.fromEntries(boardRows(cut).map(r => [r.who, r]))
   assert.equal(alone['member a'].status, 'up, voter, no scheduler'); assert.equal(alone['member c'].status, 'no contact, learner', 'an old ledger copy proves nothing about c')
   assert.equal(alone['member b']['running work'], 'unknown'); assert.equal(alone['member b']['waiting messages'], 'unknown')
+})
+
+// a schedules. b and c are linked to a only; c is a voter or a learner, and may be a version that records no more than the last one did.
+for (const learner of [false, true]) for (const how of ['live, behind the scheduler', 'stopped', 'cut off']) test(`board with running members: only direct contact is "up"; a ${learner ? 'learner' : 'voter'} that is ${how}`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedboard-')), ids = ['a', 'b', 'c'], voters = learner ? ['a', 'b'] : ids, keys = {}, ports = {}, nodes = {}; let shift = 0
+  for (const i of ids) { keys[i] = makeIdentity(); ports[i] = await port() }
+  const make = async i => { nodes[i] = await new FedNode({priv: keys[i].priv, dir: join(dir, i), cfg: {id: i, cluster: 'test', voters, congress: 'a', port: ports[i], preferred: i === 'a', limits: {max_jobs: 1, kinds: []},
+    peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: [i, x].includes('a') ? 'http://127.0.0.1:' + ports[x] : undefined}]))},
+  opts: {timing: {heartbeat: 100, electionMin: 1500, electionSpread: 500, standbyDelay: 3000, proposeTimeout: 4000}, pollMs: 60, minuteMs: 300, lostMs: 2000, rpcTimeout: 1000, logical: 8, load: 0, free: () => 64000, memTotal: 64000, log: () => {}, now: () => Date.now() + (i === 'b' ? shift : 0)}}).start()
+    if (i === 'c') { const real = nodes.c.propose.bind(nodes.c); nodes.c.propose = x => real(x.op === 'node' ? {...x, info: {version: 'old', receipts: 1}} : x) } }
+  const row = async (i, of) => { const own = m => nodes[i].dispatch(i, m), s = await own({type: 'status'}); return boardRows({s, records: await own({type: 'records', kind: 'directive'}), tasks: await own({type: 'tasks'})}).find(r => r.who === 'member ' + of) }
+  const heard = async () => Date.parse((await row('b', 'c'))['last contact'].match(/^last heard after (.*), by the scheduler$/)?.[1])
+  try {
+    for (const i of ids) await make(i)
+    await until(() => nodes.a.raft.role === 'leader' && nodes.b.raft.leader === 'a', 'a schedules')
+    if (learner) await until(async () => (await nodes.a.propose({op: 'members', members: {voters, learners: ['c']}})).ok, 'c joins')
+    await until(async () => nodes.b.raft.state.nodes.c && (await row('a', 'c')).status.startsWith('up'), 'c has reported'); await sleep(1000)
+    if (how.startsWith('live')) {
+      assert.match((await row('b', 'c')).status, /^no direct link, /)
+      const first = await heard(); await until(async () => (await heard()) >= first + 1000, 'live: the time moves on'); assert.ok(await heard() <= Date.now())
+      shift = -7200000; await until(async () => Math.abs(await heard() - Date.now() - shift) < 5000, 'the clock of b was set back'); shift = 0; await until(async () => Math.abs(await heard() - Date.now()) < 5000, 'and forth')
+    } else {
+      const url = nodes.a.cfg.peers.c.url
+      if (how === 'stopped') await nodes.c.stop(); else { delete nodes.a.cfg.peers.c.url; delete nodes.c.cfg.peers.a.url }
+      const gone = Date.now()
+      await until(async () => !(await row('a', 'c')).status.startsWith('up'), how + ': the scheduler says so soon', 10000)
+      const at = await row('a', 'c'); assert.match(at.status, /^no contact, /); assert.match(at['last contact'], /^\d{4}-/); assert.ok(Date.parse(at['last contact']) <= gone + 1000)
+      await sleep(1000); const last = await row('b', 'c'); assert.match(last.status, /^no direct link, /); assert.ok(await heard() <= gone + 1000)
+      await sleep(1500); assert.deepEqual(await row('b', 'c'), last, how + ': the time stands still, so --watch prints nothing')
+      if (how === 'stopped') { await make('c'); await until(async () => (await row('a', 'c')).status.startsWith('up') && (await heard()) > gone, 'c is back') }
+      else { await until(async () => /^no contact/.test((await row('c', 'b')).status), 'c itself claims nothing about b'); assert.match((await row('c', 'a')).status, /^no contact/); nodes.a.cfg.peers.c.url = url }
+    }
+  } finally { for (const n of Object.values(nodes)) await n.stop().catch(() => {}); await sleep(50); rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
 })
 
 test('board --watch prints a row again only when it changed, with the time, and fetches the ledger only when it moved', async () => {

@@ -72,7 +72,11 @@ also when ssh is still running but the link no longer works. `status` gives the 
 **Seeing what is going on:** `mr fed board` prints a table with one row per member and per link of this machine: status, since when, version, last contact,
 waiting messages and running work. `mr fed board --watch` looks every 5 s and prints a row again only when it changed, with the time. For a member, "since" is
 its start while it is up and its last contact when it is not. What this machine cannot know, for example while it has no scheduler, is shown as `unknown`.
-It does not list links between two other machines.
+It does not list links between two other machines. Times are what this machine's clock showed at that moment.
+`up` means that this machine itself was in contact with the member within the last 15 s. A member without a link here is `no direct link` while this machine hears
+the scheduler (it may be up or off), otherwise `no contact`. `last heard after <time>, by the scheduler` is what the ledger proves: the scheduler received a report of that member
+after that time. A member that is up reports every minute, so there the time moves on and `--watch` prints that row about once a minute; when it stands still, the
+member is off or cut off. `holds ...` under running work names tasks still assigned to a member that is not in contact.
 
 `mr fed doctor` checks this member and names a fix for each problem: links, scheduler, trust, voter flags, how the member was started and whether it comes back by
 itself, disk, memory, clock difference (right to about a second), unread and unanswered messages. Run it on each machine: it sees settings and startup only where it
@@ -95,9 +99,14 @@ with the newest release. It downloads the branch and its `fed-v*` tags but chang
 fast-forwards the checkout, installs the release and starts the member; how the member starts at login or boot stays as it is.
 
 - A release is a commit on the shared branch with an annotated tag `fed-vX.Y.Z` on the remote whose message ends with a `Signed-off-by:` line. The highest version counts.
-  The sign-off is a statement, not a cryptographic signature: whoever may push tags to the remote can make a release. A tag that was moved is refused.
-- Refused: a checkout with local changes (untracked files count) or on another branch, a change that is not a fast-forward of the checkout or of the running commit, commits without a
+  The sign-off is a statement, not a cryptographic signature: whoever may push tags to the remote can make a release. A checkout refuses a moved tag
+  only if it had already fetched the tag at its old place. One that never saw the old tag, such as a fresh clone, accepts the moved one without notice.
+- Refused: a running member whose commit is unknown, a checkout with local changes (untracked files count, and in the installed parts also ignored files and
+  files marked skip-worktree or assume-unchanged) or on another branch, a change that is not a fast-forward of the checkout or of the running commit, commits without a
   release tag, work running on this machine, a cluster without quorum, and, with three or more voters, a voter whose restart would leave the others without a majority.
+- Voters are counted as this machine sees them: only those linked to it directly. Members share no list of the links between other machines. So `sync` can refuse although
+  the others would keep a majority (a voter linked only to the scheduler does not count here), and it can go ahead although the others are not linked to each other and will be without a
+  scheduler during the restart. Before updating a voter, look at `quorum` in `mr fed status` on the other voters too.
 - One member updates at a time. The updating member holds one task of kind `member_update` in the ledger, with a 15 minute lease that ends by itself if the command is
   interrupted. `mr fed install` and `fed-update.ps1` do not take this lock.
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
