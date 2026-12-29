@@ -659,7 +659,9 @@ test('unlocks of one secret that overlap run one command, and nothing is kept on
   const beat = project => daemon({op: 'heartbeat', input: {session: 's'}, project})
   try {
     await Promise.all([beat('p1'), beat('p1'), beat('p1'), beat('p2')])
-    assert.equal(runs, 2, 'one per secret'); assert.equal(new Set(used.slice(0, 3)).size, 1)
+    // the two unlocks may finish in either order, so compare counts, not positions: three calls share p1's key, one has p2's
+    const counts = Object.values(Object.groupBy(used, t => t)).map(a => a.length).sort()
+    assert.equal(runs, 2, 'one per secret'); assert.deepEqual(counts, [1, 3])
     await beat('p1'); assert.equal(runs, 3, 'not cached'); assert.equal(used.at(-1), 'key3')
     out = ''; childProcess.execFile = (f, args, o, done) => { runs++; return real(process.execPath, ['-e', ''], o, done) }; syncBuiltinESMExports()
     for (const r of await Promise.allSettled([beat('p1'), beat('p1')])) assert.equal(r.status, 'rejected')
