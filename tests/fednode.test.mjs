@@ -3,13 +3,13 @@ import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync} from 'node:fs'
 import {createServer} from 'node:net'
-import {spawn} from 'node:child_process'
+import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, tunnelArgs} from '../lib/fedcli.mjs'
-import {writeSecret} from '../lib/secrets.mjs'
+import {congressGuard, daemonBridge, tunnelArgs} from '../lib/fedcli.mjs'
+import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
 
@@ -18,7 +18,7 @@ const timing = {heartbeat: 50, electionMin: 400, electionSpread: 300, standbyDel
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 async function until(fn, what, ms = 30000) { const t = Date.now(); for (;;) { let v = null; try { v = await fn() } catch {} if (v) return v; if (Date.now() - t > ms) assert.fail('timed out: ' + what); await sleep(20) } }
 const port = () => new Promise(ok => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)) }) })
-const roomy = {free: () => 64000, memTotal: 64000}
+const roomy = {free: () => 64000, memTotal: 64000, logical: 8, load: 0}
 
 async function team(ids, {voters = ids, opts = {}, cfg = {}} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mr-fednode-')), keys = {}, ports = {}, nodes = {}
@@ -38,7 +38,7 @@ test('two members share work: every task runs exactly once, both directions are 
   const ran = []
   const t = await team(['a', 'b'], {opts: {runJob: async (x, o) => { ran.push(x.id); for (let i = 1; i <= 4; i++) { await sleep(70); o.onProgress({done: i, total: 4}) } return {success: true, result: {n: 1}} }}})
   try {
-    await until(() => t.leader(), 'scheduler')
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
     for (let i = 0; i < 8; i++) await submit(t.nodes[i % 2 ? 'a' : 'b'], 't' + i, {operation: 'op-x'})
     await until(() => Object.values(t.nodes.b.raft.state.tasks).filter(x => x.state === 'done').length === 8, 'all done')
     assert.deepEqual([...ran].sort(), ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7'])
@@ -118,7 +118,7 @@ test('closed window, low memory and unknown capacity stop claims', async () => {
   const t = await team(['a'], {opts: {free: () => free, runJob: async () => ({success: true, result: {}})}})
   try {
     const a = t.nodes.a; await until(() => a.raft.role === 'leader', 'scheduler')
-    free = 6000; await submit(a, 'm'); await sleep(300); assert.equal(a.raft.state.tasks.m.state, 'queued', '10% reserve holds'); assert.equal(a.offer(), null)
+    free = 6000; await submit(a, 'm'); await sleep(300); assert.equal(a.raft.state.tasks.m.state, 'queued', 'the 90% ceiling and the reserve hold'); assert.equal(a.offer(), null)
     free = 64000; await until(() => a.raft.state.tasks.m.state === 'done', 'runs once memory is back')
     a.cfg.schedule = {windows: [{start: '08:00', end: '22:00'}], tz: 'America/Detroit'}
     a.now = () => Date.parse('2026-12-29T01:00:00-05:00'); assert.equal(a.offer(), null)
@@ -179,6 +179,66 @@ test('one CONGRESS: the governing daemon refuses to run on a member that does no
     const p = resolvePaths({MR_ROOT: root}); mkdirSync(p.config, {recursive: true}); congressGuard(p)
     const w = id => writeFileSync(join(p.config, 'federation.json'), JSON.stringify({id, cluster: 'c', voters: ['g', 'p'], congress: 'g'}))
     w('g'); congressGuard(p); w('p'); assert.throws(() => congressGuard(p), {code: 'E_FORBIDDEN'})
+  } finally { rmSync(root, {recursive: true, force: true}) }
+})
+
+test('capacity: all logical CPUs but one, minus other load; 70% memory preferred, 90% only for priority 0-1; 24/7 by default', async () => {
+  let free = 32000
+  const t = await team(['a'], {cfg: {schedule: undefined, limits: {max_jobs: 1, kinds: ['k']}}, opts: {free: () => free, memTotal: 64000, logical: 96, load: 0.25, runJob: async () => ({success: true, result: {}})}})
+  try {
+    const a = t.nodes.a; await until(() => a.raft.role === 'leader', 'scheduler')
+    assert.equal(a.capacity().cap, 95); assert.equal(a.capacity().cpus, 71); assert.equal(a.capacity().mem_mib, 12800)
+    a.now = () => Date.parse('2026-12-29T03:00:00-05:00'); assert.equal(a.window().available, true)
+    free = 16000   // 75% in use: above the preferred level, below the ceiling
+    await submit(a, 'normal'); await sleep(300); assert.equal(a.raft.state.tasks.normal.state, 'queued')
+    await submit(a, 'urgent', {priority: 1}); await until(() => a.raft.state.tasks.urgent.state === 'done', 'urgent work may use the reserve'); assert.equal(a.raft.state.tasks.normal.state, 'queued')
+    free = 32000; await until(() => a.raft.state.tasks.normal.state === 'done', 'runs below 70%')
+  } finally { await t.end() }
+})
+
+test('file transfer: only shared roots, largest first, verified, resumes after an interruption, never overwrites', async () => {
+  const t = await team(['a', 'b'])
+  try {
+    const src = join(t.dir, 'src'), dst = join(t.dir, 'dst'); mkdirSync(join(src, 'sub'), {recursive: true}); mkdirSync(dst)
+    const big = Buffer.alloc(9 * 2 ** 20, 'abc'); writeFileSync(join(src, 'sub', 'big.bin'), big); writeFileSync(join(src, 'mid.txt'), 'm'.repeat(5000)); writeFileSync(join(src, 'small.txt'), 's'); writeFileSync(join(t.dir, 'outside.txt'), 'no')
+    t.nodes.a.cfg.roots = {pics: {path: src, cls: 'L1', share: ['b']}, closed: {path: src, cls: 'L1'}, high: {path: src, cls: 'L2', share: ['b']}}; t.nodes.b.cfg.roots = {in: {path: dst, cls: 'L1', write: true, min_free_gib: 1}}
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
+    const b = t.nodes.b, real = b.call.bind(b); let cut = 0
+    b.call = async (to, m, ms) => { if (m.type === 'chunk' && m.offset > 0 && cut++ < 2) throw Object.assign(Error('cut'), {code: 'ECONNRESET'}); return real(to, m, ms) }
+    const go = async (id, params) => { await submit(b, id, {kind: 'fetch_tree', target: 'b', max_attempts: 1, params: {from: 'a', out: 'in', ...params}}); return until(() => { const x = b.raft.state.tasks[id]; return ['done', 'failed'].includes(x?.state) && x }, id) }
+    const r = await go('f1', {root: 'pics', limit: 2, largest: true}); assert.equal(r.state, 'done', JSON.stringify(r.result)); assert.equal(r.result.files, 2); assert.ok(cut >= 2)
+    assert.ok(readFileSync(join(dst, 'sub', 'big.bin')).equals(big)); assert.equal(existsSync(join(dst, 'small.txt')), false, 'only the two largest')
+    writeFileSync(join(dst, 'small.txt'), 'mine'); const c = await go('f2', {root: 'pics'}); assert.equal(c.state, 'failed'); assert.equal(c.result.errors, 1); assert.equal(c.result.already, 2); assert.equal(readFileSync(join(dst, 'small.txt'), 'utf8'), 'mine')
+    assert.equal((await go('f3', {root: 'closed'})).result.error, 'E_NOT_FOUND'); assert.equal((await go('f4', {root: 'high'})).result.error, 'E_CLASSIFIED')
+    for (const f of ['../outside.txt', 'sub/../../outside.txt', '/etc/passwd', 'C:/x', 'sub\\big.bin', 'nul', 'a/']) await assert.rejects(b.call('a', {type: 'chunk', root: 'pics', f, offset: 0}), {code: 'E_INVALID'})
+    assert.equal(JSON.stringify(t.nodes.a.raft.state).includes('big.bin'), false, 'names stay out of the ledger')
+  } finally { await t.end() }
+})
+
+test('governing daemon through the federation: only allowed projects, project rights only, credential stays on the host', async () => {
+  const p = resolvePaths({MR_ROOT: mkdtempSync(join(tmpdir(), 'mr-fedbridge-'))}), seen = []
+  writeSecret(p, 'project-p1', 'key1', {env: {MR_SECRET_BACKEND: 'file'}}); writeSecret(p, 'owner', 'boss', {env: {MR_SECRET_BACKEND: 'file'}})
+  const daemon = daemonBridge(p, {call: async (_, op, input, o) => { seen.push([op, o.token]); return {op, input} }, register: async (_, o) => o})
+  const t = await team(['a', 'b'], {opts: {daemon}})
+  try {
+    t.nodes.a.cfg.daemon_allow = {b: [{project: 'p1', root: 'R'}, {project: 'p2'}]}
+    const own = (project, op, input) => t.nodes.b.dispatch('b', {type: 'daemon_call', op, input, project})
+    assert.deepEqual(await own('p1', 'council', {x: 1}), {op: 'council', input: {x: 1}})
+    assert.equal((await own('p1', 'register', {provider: 'claude', root: 'EVIL'})).root, 'R', 'the path comes from the host, not from the caller')
+    for (const op of ['approve', 'shutdown', 'decision_resolve', 'constructor', 'nope']) await assert.rejects(own('p1', op), {code: 'E_FORBIDDEN'})
+    await assert.rejects(own('p3', 'council'), {code: 'E_FORBIDDEN'}); await assert.rejects(own('p2', 'knowledge'), {code: 'E_NOT_REGISTERED'})
+    await assert.rejects(t.nodes.a.call('b', {type: 'daemon', op: 'council', project: 'p1'}), {code: 'E_UNAVAILABLE'}, 'one CONGRESS')
+    await assert.rejects(t.nodes.a.dispatch('b', {type: 'daemon_call', op: 'council', project: 'p1'}), {code: 'E_FORBIDDEN'})
+    assert.equal(seen.some(x => x[1] === 'boss'), false)
+  } finally { await t.end(); rmSync(p.root ?? join(p.config, '..'), {recursive: true, force: true}) }
+})
+
+test('machine-scoped secret for headless accounts: round trip, file restricted to this account', {skip: process.platform !== 'win32'}, () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedkey-')), p = resolvePaths({MR_ROOT: root})
+  try {
+    writeSecret(p, 'k', 'value-1', {env: {}, machine: true}); const f = join(p.credentials, 'k.secret'), raw = readFileSync(f, 'utf8')
+    assert.equal(JSON.parse(raw).backend, 'dpapi-machine'); assert.equal(raw.includes('value-1'), false); assert.equal(readSecret(p, 'k'), 'value-1')
+    assert.equal(execFileSync('icacls.exe', [f], {encoding: 'utf8', windowsHide: true}).match(/:\([^\n]*\)/g).length, 2, 'this account and SYSTEM only')
   } finally { rmSync(root, {recursive: true, force: true}) }
 })
 

@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- New (federation): `fetch_tree` copies files between members over the signed channel (only roots shared with that member, SHA-256 checked, resumes, never overwrites); `--limit` and `--largest` for every job kind; `mr fed tell` and `inbox`; `mr fed daemon` and `allow` let members use the one governing daemon with project rights (never owner operations); `mr fed limits`; `mr fed tunnel-key`; `init --machine-key` and `install --headless` for machines nobody logs in to.
+- Change (federation limits): members work 24/7 unless a window is set; the fixed CPU cap (half, 24 threads) is replaced by all logical CPUs except one, minus current other load; memory use is 70% preferred and 90% at most. Machines with more than 64 logical CPUs are now detected in full.
 - New (federation, opt-in, off until `mr fed init`): machines join one management system with a replicated task ledger, atomic claims, renewable fenced leases, an elected global scheduler, a durable outbox for work done while disconnected, node, repository, directive and per-minute operation records, and three fixed job kinds (`hash_tree`, `verify_tree`, `compress_tree`). `mr daemon` refuses to run on a member that does not host CONGRESS. Automatic failover needs three voters; with two, losing one stops global scheduling. See docs/FEDERATION.md. Tests in `tests/fedraft.test.mjs` and `tests/fednode.test.mjs`.
 
 ## 0.18.9 - 2026-12-28

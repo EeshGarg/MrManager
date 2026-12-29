@@ -1,7 +1,7 @@
 # Federation: one management system on several machines
 
 Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.mjs` (ledger rules), `lib/fedraft.mjs` (consensus),
-`lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedcli.mjs` (`mr fed`).
+`lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedcli.mjs` (`mr fed`).
 
 ## How it works
 
@@ -13,7 +13,9 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
 - **Disconnection.** Work already leased continues until its lease deadline. `submit --local` work is pinned to its machine and needs
   no majority. Results wait in a durable outbox and are applied exactly once after reconnection.
 - **CONGRESS.** Exactly one voter hosts the council and legislature. It is part of the cluster definition; `mr daemon` refuses to run on
-  the other members. Forwarding council business from other members is not implemented.
+  the other members. They reach it with `mr fed daemon <op> '<json>' --project <id>`, once its owner ran `mr fed allow <node> <project id> --root <path>`.
+  The request runs with that project's own rights, its credential never leaves the CONGRESS host, and owner operations are never forwarded.
+- **Messages.** `mr fed tell <node|all> --text T` and `mr fed inbox`. A message is information for its reader, not an order: it grants no permission.
 
 ## Two voters or three
 
@@ -29,13 +31,20 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
 - Members listen on loopback only. Machines are linked by an SSH forward, which encrypts the traffic. Peer URLs that are not loopback are refused.
 - A peer may act only for itself. Membership changes and cancellation come only from the local owner CLI on the current scheduler.
 - L3 and L4 tasks and records are refused. MrsKnowledge is L4: its records are **not** synchronized; `knowledge_ref` holds only an L0-L2 pointer.
+  Contributions the owner approved for the shared compartment are readable from every member through the daemon's `knowledge` operation (above).
+- Files move only from a root whose owner listed the receiving member (`mr fed root ... --share <node>`), and only into a root of the same or higher class.
+- A headless member (`init --machine-key`) stores its key with machine-scope DPAPI in a file only its account and SYSTEM may read. An administrator of that machine can read it.
 - Job kinds are fixed. There is no command or script field. Tasks name a root alias; paths and file names stay on the machine.
 
 ## Limits applied before claiming
 
-Work window (`schedule`, default from docs/MRLAN.md, with the 5 minute stop margin), free memory above max(2 GiB, 10% of RAM), at most
-half of the visible CPUs and `limits.max_threads` (24), `limits.max_jobs` (1), `limits.max_class`, and 25 GiB free on an output volume.
-There is no temperature sensor input: the CPU cap is the thermal protection. A running job stops when the window closes or free memory drops below 2 GiB.
+- **Time:** 24/7, unless `schedule` sets a window (then with the 5 minute stop margin).
+- **Memory:** work starts while total use stays at or below 70% of RAM; priority 0-1 may go to 90%. A running job stops above 90% or below 2 GiB free.
+- **CPU:** every logical CPU except one (kept for consensus), minus what other programs use at that moment. `mr fed limits --max-threads N` sets a lower
+  ceiling. Windows splits more than 64 logical CPUs into processor groups and Node reports only one group; the member asks Windows for the real number.
+- `limits.max_jobs` (1), `limits.max_class`, and 25 GiB free on an output volume.
+
+There is no temperature sensor input. On a machine with a cooling restriction, set `--max-threads`: it is the only thermal protection.
 
 ## Setup
 
@@ -48,6 +57,11 @@ On each machine (same `--cluster`, `--voters`, `--congress` everywhere):
 On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself.
 `mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`.
 
+**A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
+
+**A key for the link only:** `mr fed tunnel-key --listen 48751` prints one restricted `authorized_keys` line for the other machine. Use a different
+port for each pair of machines. With three voters every pair needs its own link: a link relayed through a third machine is lost with that machine.
+
 **Adding a machine** (Bessie, cloud, others): run `init` there with the *original* `--voters` list, exchange keys with every member, then on
 the scheduler `mr fed member add-learner <node>` and, once it has caught up, `mr fed member promote <node>`. No redesign and no restart of the ledger.
 
@@ -57,6 +71,9 @@ the scheduler `mr fed member add-learner <node>` and, once it has caught up, `mr
     mr fed submit hash_tree --root photos --shards 8 --operation <name>
     mr fed submit compress_tree --root photos --out archive --operation <name>
     mr fed submit verify_tree --root photos --manifest <hash task id>
+    mr fed submit fetch_tree --from <node> --root <its shared root> --out incoming --target <this node> --limit 1000 --largest
+
+`--limit N --largest` takes the N largest files first, for every kind. A transfer resumes after a short interruption and compares SHA-256 with the source.
 
 Compression writes a new file, decompresses it, compares SHA-256 with the original and only then names it. Originals are never changed or
 deleted and existing archives are never overwritten. While a task with `--operation` runs, its machine reports every minute
@@ -65,5 +82,6 @@ Repositories are registered only if `repos: {roots, allow}` in `federation.json`
 
 ## Not implemented
 
-Forwarding council business, MrsKnowledge record sync, moving file contents between machines (each machine works on its own roots),
-temperature-based throttling, and feeding the existing `compute_queue` (docs/MRLAN.md) into this ledger.
+MrsKnowledge record sync (forbidden by its class), temperature-based throttling, and automatic transfer of jobs from the existing `compute_queue`
+(docs/MRLAN.md) into this ledger: both queues exist, and `mr fed daemon` can only read and use the old one. Do not submit the same work to both.
+Automatic CPU use across processor groups and the headless boot task were written on Windows 11; other Windows versions are untested.
