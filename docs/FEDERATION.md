@@ -1,7 +1,7 @@
 # Federation: one management system on several machines
 
 Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.mjs` (ledger rules), `lib/fedraft.mjs` (consensus),
-`lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedcli.mjs` (`mr fed`).
+`lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedreport.mjs` (hourly report), `lib/fedcli.mjs` (`mr fed`).
 
 ## How it works
 
@@ -94,6 +94,13 @@ port for each pair of machines. With three voters every pair needs its own link:
 Compression writes a new file, decompresses it, compares SHA-256 with the original and only then names it. Originals are never changed or
 deleted and existing archives are never overwritten. While a task with `--operation` runs, its machine reports every minute
 (`mr fed reports operation/<name>`). Repository status and a portfolio report are recorded hourly (`mr fed reports portfolio/hourly`).
+Each member's hourly report covers the time since its previous one (`from`, `minutes`): CPU and RAM now and at peak, CPU average, free disk space per volume,
+network traffic in MiB, connected peers, active and completed tasks, pending work, errors (counts, and the last five with codes only) and recovery actions.
+`null` means not measured. Members on older versions store and show these reports and keep sending their own short ones. The ledger keeps the newest 240
+reports of all members together: 80 hours with three members. CPU is that of the processor group Node sees; disk throughput is not measured.
+An hour already reported is not reported again after a restart or when the clock is set back or forth: its counters go into the next report, and a crash loses at
+most the last minute of them. A clock that ran far ahead has used up later hours too: such an hour's report is replaced once 3 hours of running time wait for one,
+so the reports never pause for longer than that while the member runs. `from` and `minutes` follow the machine's clock, also while it is wrong.
 Repositories are registered only if `repos: {roots, allow}` in `federation.json` lists them; others are counted, not named.
 
 ## Not implemented
