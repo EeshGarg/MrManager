@@ -648,3 +648,36 @@ test('during an update no supervisor starts the member; an abandoned mark expire
     const old = (Date.now() - 300000) / 1000; utimesSync(mark, old, old); assert.equal(updating(p), false)
   } finally { rmSync(root, {recursive: true, force: true}) }
 })
+test('unlocks of one secret that overlap run one command, and nothing is kept once it ends', async () => {
+  const p = resolvePaths({MR_ROOT: mkdtempSync(join(tmpdir(), 'mr-fedshare-'))}), real = childProcess.execFile, used = []
+  mkdirSync(p.credentials, {recursive: true})
+  for (const n of ['project-p1', 'project-p2']) writeFileSync(join(p.credentials, n + '.secret'), JSON.stringify({v: 1, backend: 'dpapi', blob: 'x'}))
+  let runs = 0, out = 'key'
+  childProcess.execFile = (f, args, o, done) => real(process.execPath, ['-e', 'setTimeout(() => process.stdout.write(' + JSON.stringify(out + ++runs) + '), 300)'], o, done)
+  syncBuiltinESMExports()
+  const daemon = daemonBridge(p, {call: async (_, op, input, o) => { used.push(o.token); return {} }})
+  const beat = project => daemon({op: 'heartbeat', input: {session: 's'}, project})
+  try {
+    await Promise.all([beat('p1'), beat('p1'), beat('p1'), beat('p2')])
+    assert.equal(runs, 2, 'one per secret'); assert.equal(new Set(used.slice(0, 3)).size, 1)
+    await beat('p1'); assert.equal(runs, 3, 'not cached'); assert.equal(used.at(-1), 'key3')
+    out = ''; childProcess.execFile = (f, args, o, done) => { runs++; return real(process.execPath, ['-e', ''], o, done) }; syncBuiltinESMExports()
+    for (const r of await Promise.allSettled([beat('p1'), beat('p1')])) assert.equal(r.status, 'rejected')
+    await assert.rejects(beat('p1')); assert.equal(runs, 5, 'a failure is shared while it runs, and not kept')
+  } finally { childProcess.execFile = real; syncBuiltinESMExports(); rmSync(resolve(p.config, '..'), {recursive: true, force: true}) }
+})
+
+test('one registration at a time for a project root; a repeat of a waiting one shares its answer; a failure holds up nothing', async () => {
+  const started = [], running = {}, most = {}
+  const register = async (_, {root, session}) => {
+    started.push(root + ':' + session); running[root] = (running[root] ?? 0) + 1; most[root] = Math.max(most[root] ?? 0, running[root])
+    await sleep(100); running[root]--
+    if (session === 'bad') throw Error('refused')
+    return {session}
+  }
+  const daemon = daemonBridge({}, {register}), go = (root, session) => daemon({op: 'register', input: {provider: 'claude', session}, project: 'p', root})
+  const all = await Promise.allSettled([go('R', 'bad'), go('R', 's1'), go('R', 's1'), go('R', 's2'), go('Q', 's1')])
+  assert.deepEqual(all.map(r => r.value?.session ?? r.reason.message), ['refused', 's1', 's1', 's2', 's1'])
+  assert.deepEqual(most, {R: 1, Q: 1}); assert.equal(started.length, 4); assert.ok(started.indexOf('Q:s1') < started.indexOf('R:s1'), 'another root does not wait')
+  await go('R', 's1'); assert.equal(started.length, 5, 'not cached')
+})
