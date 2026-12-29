@@ -9,7 +9,8 @@ import {tmpdir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, daemonBridge, fed, sourceCommit, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
+import {congressGuard, daemonBridge, fed, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
+import {buildOf} from '../lib/fedsync.mjs'
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
@@ -448,15 +449,16 @@ test('fed-update.ps1 keeps the limits of this machine and names the commit the m
   const p = resolvePaths(env), f = join(p.config, 'federation.json'), limits = {max_jobs: 3, max_class: 'L1', max_threads: 7, kinds: ['hash_tree']}, mr = (...a) => JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', ...a], {env, encoding: 'utf8', windowsHide: true}))
   try {
     mkdirSync(repo); for (const x of ['lib', 'mr.mjs', 'council.mjs', 'package.json']) cpSync(join(REPO, x), join(repo, x), {recursive: true})
-    assert.equal(sourceCommit(repo), null, 'no git, no claim'); g('init', '-q', '-b', 'rapid-fire/integration/federation'); g('add', '-A'); g('commit', '-q', '-m', 'x'); const head = g('rev-parse', 'HEAD')
-    assert.equal(sourceCommit(repo), head); writeFileSync(join(repo, 'lib', 'new.mjs'), ''); assert.equal(sourceCommit(repo), head + '-changed'); rmSync(join(repo, 'lib', 'new.mjs'))
+    assert.deepEqual(await buildOf(repo), {commit: null, dirty: null}, 'no git, no claim'); g('init', '-q', '-b', 'rapid-fire/integration/federation'); g('add', '-A'); g('commit', '-q', '-m', 'x'); const head = g('rev-parse', 'HEAD')
+    assert.deepEqual(await buildOf(repo), {commit: head, dirty: false}); writeFileSync(join(repo, 'lib', 'new.mjs'), ''); assert.deepEqual(await buildOf(repo), {commit: head, dirty: true}); rmSync(join(repo, 'lib', 'new.mjs'))
     mkdirSync(p.config, {recursive: true}); writeFileSync(f, JSON.stringify({id: 'solo', cluster: 'c', voters: ['solo'], congress: 'solo', port: await port(), limits})); writeSecret(p, 'federation-key', makeIdentity().priv, {env})
     // The waiting task is answered here: the script asks before it opens anything, and the answer is no.
     const said = join(d, 'out.txt'), run = before => { const fd = openSync(said, 'w'); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "function Read-Host { 'n' }; $exe = (Get-Command node.exe).Source; function node { if ($args[2] -eq 'inbox') { '[{\"key\":\"k\",\"from\":\"x\",\"text\":\"TASK t\"}]' } else { & $exe @args " + before + " } }; & '" + join(REPO, 'fed-update.ps1') + "'"], {env, windowsHide: true, timeout: 180000, stdio: ['ignore', fd, fd]}) } finally { closeSync(fd) } return readFileSync(said, 'utf8') }   // a file, not a pipe: the started member inherits it
     const out = run('')
     assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).limits, limits); assert.ok(out.includes('UPDATED: member solo runs commit ' + head), out); assert.equal(mr('status').commit, head)
-    writeFileSync(join(p.app, 'federation', 'COMMIT'), 'f'.repeat(40)); assert.equal(mr('status').commit, head, 'the running code, not the folder')
+    writeFileSync(join(p.app, 'federation', 'build.json'), JSON.stringify({commit: 'f'.repeat(40), dirty: false})); assert.equal(mr('status').commit, head, 'the running code, not the folder')
     const wrong = run("| ForEach-Object { $_ -replace '" + head + "', '" + '0'.repeat(40) + "' }"); assert.match(wrong, /NOT CONFIRMED/); assert.ok(!wrong.includes('UPDATED'))
+    const local = run(`| ForEach-Object { $_ -replace '"dirty": *false', '"dirty": true' }`); assert.match(local, /NOT CONFIRMED.*not confirmed to be without local changes/); assert.ok(!local.includes('UPDATED'))
   } finally { try { mr('stop'); await sleep(1500) } catch {} rmSync(d, {recursive: true, force: true, maxRetries: 20, retryDelay: 200}) }
 })
 

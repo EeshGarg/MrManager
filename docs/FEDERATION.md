@@ -2,7 +2,7 @@
 
 Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.mjs` (ledger rules), `lib/fedraft.mjs` (consensus),
 `lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedreport.mjs` (hourly report),
-`lib/fedview.mjs` (board and doctor), `lib/fedcli.mjs` (`mr fed`).
+`lib/fedview.mjs` (board and doctor), `lib/fedsync.mjs` (installed commit, `mr fed sync`), `lib/fedcli.mjs` (`mr fed`).
 
 ## How it works
 
@@ -80,12 +80,29 @@ runs. Startup is checked on Windows only, and as far as the account may read it.
 
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
 `TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
-`mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit. `mr fed status` shows that
-`commit` too: null for a member started from a checkout or installed from a folder without git, `-changed` at the end if the installed code differed from the commit.
+`mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit, without local changes.
 
 **A member that ends by itself** is started again after 2 s, then 4, 8 and at most 15 s while its runs stay shorter than a minute. A longer run starts again at
 2 s. Each restart is a `restarting` line in `federation.log` (`exit`, `ran_ms`, `short_runs`, `wait_ms`, `next`). During the wait `mr fed status` says when the next
 start is due, and `mr fed start` does it at once; afterwards `status` shows `last_restart` until the supervisor itself is started again.
+
+**Which code a member runs:** `mr fed install` records the commit of the checkout, and whether the installed files differ from it, in `build.json` in the installed
+folder. `mr fed status` shows `commit` and `dirty`; the node record carries both to every member. `version_warning` names the members when they run different
+code. Without git the commit is `null` (unknown), and so is the commit of a member installed before this was added; older members ignore the new fields.
+
+**Updating to a release:** `node mr.mjs fed sync` in a checkout of the shared branch `rapid-fire/integration/federation` compares the checkout and the running member
+with the newest release. It downloads the branch and its `fed-v*` tags but changes no file; `blocked` lists what stands in the way. With `--apply` it
+fast-forwards the checkout, installs the release and starts the member; how the member starts at login or boot stays as it is.
+
+- A release is a commit on the shared branch with an annotated tag `fed-vX.Y.Z` on the remote whose message ends with a `Signed-off-by:` line. The highest version counts.
+  The sign-off is a statement, not a cryptographic signature: whoever may push tags to the remote can make a release. A tag that was moved is refused.
+- Refused: a checkout with local changes (untracked files count) or on another branch, a change that is not a fast-forward of the checkout or of the running commit, commits without a
+  release tag, work running on this machine, a cluster without quorum, and, with three or more voters, a voter whose restart would leave the others without a majority.
+- One member updates at a time. The updating member holds one task of kind `member_update` in the ledger, with a 15 minute lease that ends by itself if the command is
+  interrupted. `mr fed install` and `fed-update.ps1` do not take this lock.
+- The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
+  checkout are put back and the command ends with `E_ROLLED_BACK`. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
+- Run it as the account that runs the member. The first version with `sync` must be installed the old way. Nothing runs `sync` or makes a release by itself.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for

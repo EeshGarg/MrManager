@@ -12,8 +12,8 @@ if ($LASTEXITCODE) { Write-Host 'STOPPED: this machine is not a federation membe
 node mr.mjs fed install   # not captured: the started member would keep the pipe open and this script would wait for ever
 if ($LASTEXITCODE) { Write-Host 'STOPPED: not updated, or the member did not start (see above).' -ForegroundColor Red; return }
 $run = node mr.mjs fed status | Out-String | ConvertFrom-Json   # the answer of the running member itself
-if (-not $want -or $run.commit -ne $want) {
-  $is = if ($run.commit) { $run.commit } else { 'an unknown commit' }
+if (-not $want -or $run.commit -ne $want -or $run.dirty -ne $false) {
+  $is = if (-not $run.commit) { 'an unknown commit' } elseif ($run.dirty -eq $false) { $run.commit } else { "$($run.commit), not confirmed to be without local changes" }
   Write-Host "NOT CONFIRMED: commit $want was downloaded, but the running member reports $is. See: mr fed status" -ForegroundColor Red; return
 }
 $me = (node mr.mjs fed key | Out-String | ConvertFrom-Json).id
