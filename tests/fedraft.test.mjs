@@ -415,3 +415,39 @@ test('while an append beyond the snapshot point hangs, the scheduler keeps its r
   for (let i = 0; i < 20; i++) { await h.tick('b'); for (const x of h.take('b')) await h.answer(x) }
   assert.equal(h.b.last, h.a.last)
 }, {electionMin: 200}))
+
+// Five voters, so what 'b' confirms is not yet committed: 'b' holds 1..12, the scheduler has committed and compacted 6.
+test('a stale rejection brings no snapshot to a voter that confirmed entries beyond it, and the exchange settles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedstale-')), ids = ['a', 'b', 'c', 'd', 'e'], nodes = {}, wire = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  for (const id of ids) {
+    nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite')), timing: {heartbeat: 60000, compactAt: 6},
+      send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+    nodes[id].stopped = false
+  }
+  const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+  const answer = async (x, r = clone(nodes[x.to].receive('a', x.m))) => { x.ok(r); await flush(); await flush() }   // twice: a follow-up is sent one turn later
+  const tick = async p => { a.peer(p).sent = -Infinity; a.replicate(p); await flush() }
+  const propose = async n => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+  const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+  try {
+    a.term = 1; a.lead(); await flush()
+    while (wire.length) await answer(wire.shift())
+    await propose(5); await drop()
+    await tick('c'); await tick('d'); const early = [...take('c'), ...take('d')]
+    await propose(6); await drop()
+    await tick('b'); await tick('b'); const [full, late] = take('b')
+    await answer(full)
+    for (const x of early) await answer(x)
+    assert.deepEqual([a.base, a.applied, a.peer('b').match, b.last], [6, 6, 12, 12])
+    wire.splice(0)
+    await answer(late, {term: 1, ok: false, last: 1})   // answered before the entries got there, heard only now
+    let rounds = 0
+    for (let q = take('b'); q.length; q = take('b')) {
+      assert.ok(++rounds < 10, 'the exchange does not end')
+      for (const x of q) { assert.equal(x.m.type, 'append', 'no snapshot'); await answer(x) }
+      assert.ok(b.last >= a.peer('b').match, `b holds up to ${b.last}, the scheduler counts ${a.peer('b').match}`)
+    }
+    assert.deepEqual([b.last, a.peer('b').next], [12, 13])
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
