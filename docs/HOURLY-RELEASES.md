@@ -1,12 +1,14 @@
 # Hourly releases of the federation
 
-How the owner and the sessions on the three machines ship one version together. This is a working agreement. The code enforces only what is marked
+How the owner and the sessions on the three machines ship one version together. The rule is section 15 of [AGENTS.md](../AGENTS.md): one new version every
+hour, installed on all member machines. This page says how. It is a working agreement. The code enforces only what is marked
 **checked** below; nothing makes, installs or schedules a release by itself. Details of the commands: [FEDERATION.md](FEDERATION.md).
 
 ## What goes in
 
 - The target for one hour is 5 features and 5 quality-of-life changes, shared between the owner's requests and the sessions of the three machines.
 - The target is not a quota. An item ships only when it is finished. Unfinished work waits for a later hour, and an hour without finished work ships nothing.
+  That hour is reported to the owner as missed, with the reason and the next step.
   Never split, rename or invent an item to reach the number.
 - Each item has one owner (a person or one machine's session) and one branch, started from the newest commit of the shared branch. Agree on both with
   `mr fed tell` before starting, so that two machines do not build the same thing.
@@ -33,10 +35,13 @@ Update one machine at a time, in this order: machines that are not the scheduler
 2. In a checkout of the shared branch: `node mr.mjs fed sync`, then `node mr.mjs fed sync --apply`. **Checked:** one member at a time, quorum before the
    update, the running commit and contact with the scheduler after it.
 3. `mr fed status` again on another machine: all voters connected, one scheduler. Only then start with the next machine. If this is not so, stop and repair it first.
+4. When all machines are done, report to the owner what shipped, what was left out, and which version each machine really runs: `commit` in `mr fed status` of that machine.
 
 A member older than 0.19.0 has no `sync`: install that first version with `fed-update.ps1`. It does not take the update lock, so do the checks by hand.
 
 ## Rolling back
+
+Keep the previous version ready on every machine until the new one runs on all of them.
 
 - `sync --apply` puts back the previous version and the checkout by itself when the new member does not run or does not reach the scheduler (`E_ROLLED_BACK`).
 - When the fault shows later, on one machine at a time: check out the last good tag in a separate folder (`git worktree add <folder> <tag>`) and run
