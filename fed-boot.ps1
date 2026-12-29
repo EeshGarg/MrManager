@@ -1,5 +1,5 @@
-# Run once in an ADMINISTRATOR PowerShell on a machine nobody logs in to. It makes the already installed federation member start at boot under
-# the account that installed it (found by itself), with no stored password and no administrator rights. Undo:
+# Run once in an ADMINISTRATOR PowerShell of the account that installed the federation member. It makes that member start at boot, with no stored
+# password and no administrator rights. It cannot do this for another account: Windows then asks for that account's password. Undo:
 #   Unregister-ScheduledTask MrManagerFederation
 # With $env:MRFED_DRY = '1' it only shows what it would do. See docs/FEDERATION.md.
 $name = 'MrManagerFederation'
@@ -11,6 +11,7 @@ $found = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Pro
 if ($found.Count -ne 1) { Write-Host "STOPPED: expected one installed member on this machine, found $($found.Count). Is this an administrator window?" -ForegroundColor Red; return }
 $m = $found[0]
 $user = ([Security.Principal.SecurityIdentifier]$m.sid).Translate([Security.Principal.NTAccount]).Value
+if ($m.sid -ne [Security.Principal.WindowsIdentity]::GetCurrent().User.Value) { Write-Host "STOPPED: the member belongs to $user, not to you. Windows refuses this task for another account without its password. Nothing was changed." -ForegroundColor Red; return }
 $node = @("$env:ProgramFiles\nodejs\node.exe") + @(Get-ChildItem "$($m.dir)\AppData\Local" -Filter node.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | ForEach-Object FullName) + @(Get-Command node.exe -ErrorAction SilentlyContinue | ForEach-Object Source) |
   Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Where-Object {
     # Read the version from the file. Never run it: it can sit in a folder the fleet account may write to, and this window is an administrator's.

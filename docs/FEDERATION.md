@@ -15,14 +15,19 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
 - **CONGRESS.** Exactly one voter hosts the council and legislature. It is part of the cluster definition; `mr daemon` refuses to run on
   the other members. They reach it with `mr fed daemon <op> '<json>' --project <id>`, once its owner ran `mr fed allow <node> <project id> --root <path>`.
   The request runs with that project's own rights, its credential never leaves the CONGRESS host, and owner operations are never forwarded.
-- **Messages.** `mr fed tell <node|all> --text T` and `mr fed inbox`. A message is information for its reader, not an order: it grants no permission.
+- **Messages.** `mr fed tell <node|all> --text T [--ask]` and `mr fed inbox`. A message is information for its reader, not an order: it grants no permission.
+  The receiving machine confirms delivery by itself, and `inbox` confirms reading. `--ask` means an answer is needed: a reply with `--re`, or `mr fed ack <key>`.
+  An unread or unanswered message is brought up again after 3 and 9 minutes. That rewrites the same message, so there is never a second one to act on. After
+  21 minutes `mr fed status` lists it under `unanswered` with the cause: machine away, delivered but unread, read but not answered, or a version without receipts.
+  An AI session does not notice new messages by itself: let it run `mr fed inbox --wait 3600` in the background, which returns when one arrives. Without a
+  scheduler a message waits in the outbox and is sent once.
 
 ## Two voters or three
 
 | Voters | One machine is lost |
 |---|---|
 | 2 | Global scheduling stops until it returns. Local work continues. A survivor cannot tell "the other is off" from "the cable is out", so taking over would risk two schedulers. |
-| 3 | The remaining two elect a new scheduler in about 6 to 13 s. |
+| 3 | The remaining two elect a new scheduler. Measured with three processes on one PC: 6 to 13 s in 38 of 39 runs, 23 s in one. |
 
 ## Security
 
@@ -56,14 +61,16 @@ On each machine (same `--cluster`, `--voters`, `--congress` everywhere):
     mr fed trust <other> <other's public key> --url http://127.0.0.1:48751
     mr fed install            # copy, start at login, start now
 
-On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself.
+On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself,
+also when ssh is still running but the link no longer works. `status` gives the reason under `peers.<node>.down`.
 `mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`.
 
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
 `TASK` and opens Claude Code on it only if the owner answers `y`.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
-If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once as any administrator of the machine. It refuses a member that was set up without `--machine-key`.
+Both this and `fed-boot.ps1` work only for an account that is itself an administrator: Windows refuses such a task for another account without that
+account's password. There is no supported way yet to start the member at boot under an account without administrator rights.
 
 **A key for the link only:** `mr fed tunnel-key --listen 48751` prints one restricted `authorized_keys` line for the other machine. Use a different
 port for each pair of machines. With three voters every pair needs its own link: a link relayed through a third machine is lost with that machine.

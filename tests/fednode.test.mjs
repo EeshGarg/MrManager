@@ -7,8 +7,8 @@ import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
-import {FedNode, genesis, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, daemonBridge, tunnelArgs} from '../lib/fedcli.mjs'
+import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
+import {congressGuard, daemonBridge, tunnel, tunnelArgs} from '../lib/fedcli.mjs'
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
@@ -131,7 +131,7 @@ test('separate processes: killing the scheduler process fails over; the survivor
   const root = mkdtempSync(join(tmpdir(), 'mr-fedproc-')), ids = ['g', 'p', 'w'], keys = {}, ports = {}, procs = {}, envs = {}
   for (const i of ids) { keys[i] = makeIdentity(); ports[i] = await port() }
   mkdirSync(join(root, 'src')); for (let i = 0; i < 30; i++) writeFileSync(join(root, 'src', `f${i}.txt`), 'data '.repeat(i + 1))
-  const conf = i => ({id: i, cluster: 'proc', voters: ids, congress: 'g', port: ports[i], schedule: {always: true}, limits: {max_jobs: 1, max_threads: 2, max_class: 'L1', kinds: jobs.KINDS}, roots: {src: {path: join(root, 'src'), cls: 'L1'}},
+  const conf = i => ({id: i, cluster: 'proc', voters: ids, congress: 'g', port: ports[i], schedule: {always: true}, limits: {max_jobs: 1, max_threads: 2, max_class: 'L1', kinds: jobs.KINDS, mem_preferred_pct: 100, mem_max_pct: 100}, roots: {src: {path: join(root, 'src'), cls: 'L1'}},   // the memory other programs use must not decide this test
     peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: 'http://127.0.0.1:' + ports[x]}]))})
   const run = i => { procs[i] = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', 'run'], {env: envs[i], stdio: 'ignore', windowsHide: true}) }
   const own = (i, message) => signedCall({priv: keys[i].priv, from: i, to: i, peerKey: keys[i].pub, url: 'http://127.0.0.1:' + ports[i], gen: genesis(conf(i)), message, timeout: 25000})
@@ -307,4 +307,62 @@ test('tunnel arguments: both directions on loopback, no option injection, host k
   const a = tunnelArgs({peer: 'p', target: 'user@host', port: 48751, peer_port: 48750}, 48750)
   assert.deepEqual(a.slice(-6), ['-L', '127.0.0.1:48751:127.0.0.1:48750', '-R', '127.0.0.1:48751:127.0.0.1:48750', '--', 'user@host'])
   assert.ok(a.includes('StrictHostKeyChecking=yes') && a.includes('BatchMode=yes'))
+})
+
+test('messages: receipts and answers reach the sender; a reminder never makes a second message; silence is reported with its cause', async () => {
+  const slow = {remindMs: 400, reminders: 1}, t = await team(['a', 'b', 'c'], {opts: {messages: slow}})
+  try {
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
+    const {a, b, c} = t.nodes, tell = (n, to, id, o = {}) => { const key = `msg.${to}.${id}0000000-0000-4000-8000-000000000000`; return n.dispatch(n.cfg.id, {type: 'tell', record: {type: 'directive', key, cls: 'L1', body: {to, text: 'x', re: null, receipt: true, ...o}}}).then(() => key) }
+    const box = (n, o) => n.dispatch(n.cfg.id, {type: 'inbox', ...o}), state = k => a.raft.state.records['directive/ack.b.' + k.slice(-36)]?.body.state
+    const plain = await tell(a, 'b', '1'); await until(() => state(plain) === 'delivered', 'the machine confirms by itself')
+    assert.equal((await box(b, {unread: true})).length, 1); assert.equal((await box(b, {unread: true, mark: true})).length, 1); assert.equal((await box(b, {unread: true})).length, 0, 'read once')
+    await until(() => state(plain) === 'read', 'read receipt'); assert.equal((await box(c, {})).length, 0, 'not addressed to c')
+    const ask = await tell(a, 'b', '2', {ask: true}); await until(() => state(ask) === 'delivered', 'delivered')
+    await box(b, {mark: true}); assert.equal((await box(b, {unread: true})).length, 0)
+    await until(async () => (await box(b, {unread: true}))[0]?.n === 1, 'reminded: unread again'); const seen = (await box(b, {})).filter(m => m.key === ask); assert.equal(seen.length, 1, 'still one message')
+    await until(() => a.status().unanswered.some(x => x.key === ask && x.to === 'b' && /not answered|nobody there/.test(x.cause)), 'reported to the owner')
+    await until(() => t.logs.some(l => l.event === 'message_unanswered' && l.key === ask), 'logged'); assert.equal(a.raft.state.records['directive/' + ask].body.n, 1, 'reminders are limited')
+    await b.dispatch('b', {type: 'ack', key: ask, note: 'done'}); await until(() => a.status().unanswered.length === 0, 'answered'); assert.equal((await box(b, {unread: true})).length, 0)
+    const q = await tell(a, 'b', '3', {ask: true}); await tell(b, 'a', '4', {re: q}); await sleep(1500); assert.equal(a.status().unanswered.length, 0, 'a reply is an answer')
+    await assert.rejects(a.call('b', {type: 'ack', key: ask}), {code: 'E_FORBIDDEN'}); await assert.rejects(box(c, {}).then(() => c.dispatch('c', {type: 'ack', key: ask})), {code: 'E_NOT_FOUND'}, 'only the receiver may confirm')
+  } finally { await t.end() }
+})
+
+test('messages: an older member sends no receipts and is reported as that; a forged receipt does not count; no scheduler: queued, sent once', async () => {
+  const t = await team(['a', 'b'], {opts: {messages: {remindMs: 200, reminders: 1}}})
+  try {
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
+    const {a, b} = t.nodes; b.mail = async () => {}; const real = b.propose.bind(b); b.propose = cmd => { if (cmd.op === 'node') { cmd = {...cmd, info: {...cmd.info}}; delete cmd.info.receipts } return real(cmd) }; await b.advertise()
+    const rec = (id, o = {}) => ({type: 'directive', key: `msg.b.${id}0000000-0000-4000-8000-000000000000`, cls: 'L1', body: {to: 'b', text: 'x', receipt: true, ...o}}), one = rec('1')
+    await a.dispatch('a', {type: 'tell', record: one}); await until(() => a.status().unanswered.some(x => /sends no receipts/.test(x.cause)), 'old version named as the cause')
+    await a.propose({op: 'record', record: {type: 'directive', key: 'ack.b.' + one.key.slice(-36), cls: 'L1', body: {m: one.key, state: 'answered'}}}); assert.equal(a.status().unanswered.length, 1, 'a wrote it, not b')
+    await t.halt('b'); await until(() => !a.raft.leader, 'no scheduler'); a.opts.patience = 200
+    const two = rec('2'); assert.equal((await a.dispatch('a', {type: 'tell', record: two})).queued, true); await t.boot('b')
+    await until(() => t.nodes.b.raft.state.records['directive/' + two.key], 'sent after reconnection'); assert.equal((await t.nodes.b.dispatch('b', {type: 'inbox'})).filter(m => m.key === two.key).length, 1)
+  } finally { await t.end() }
+})
+
+test('tunnel watchdog: replaces only its own ssh, when that never logs in or froze later; a working link and a peer that is down are left alone', async () => {
+  const p = await port(), kids = [], logs = [], n = {port: 1, sshExit: {}, log: (e, d) => logs.push([e, d])}
+  const run = () => { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true}); kids.push(c); return c }, gone = c => c.signalCode !== null || c.exitCode !== null
+  let mode = 'answer'; const socks = new Set(), s = createServer(x => { socks.add(x); x.on('error', () => {}); if (mode === 'answer') x.end('HTTP/1.1 400\r\n\r\n'); else if (mode === 'close') x.destroy() })
+  const stop = tunnel(n, {peer: 'p', port: p}, {run, every: 100, timeout: 200, misses: 3, grace: 1500})
+  try {
+    await sleep(900); assert.equal(kids.length, 1, 'a slow first login gets its time')
+    await until(() => kids.length === 2, 'never logged in: replaced'); assert.ok(gone(kids[0])); assert.match(n.sshExit.p, /E_NO_FORWARD/); assert.equal(logs.filter(l => l[0] === 'tunnel_down').length, 1)
+    await new Promise(r => s.listen(p, '127.0.0.1', r)); await sleep(2500); assert.equal(kids.length, 2, 'working: left alone'); assert.equal(n.sshExit.p, undefined)
+    mode = 'close'; await sleep(1200); assert.equal(kids.length, 2, 'the peer is down, ssh is fine')
+    mode = 'silent'; await until(() => kids.length === 3, 'froze after working: replaced'); assert.ok(gone(kids[1]))
+  } finally { stop(); for (const x of socks) x.destroy(); s.close(); await until(() => kids.every(gone), 'no process left') }
+})
+
+test('a missing key file is an error, never a silent new identity; a lost peer is named once with its reason', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedid-')), p = resolvePaths({MR_ROOT: root}), t = await team(['a', 'b'], {opts: {lostMs: 500}})
+  try {
+    assert.throws(() => identity(p), {code: 'E_NO_IDENTITY'})
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler'); await sleep(800); await t.halt('b')
+    const {a} = t.nodes; await until(() => t.logs.some(l => l.event === 'peer_down' && l.node === 'a' && l.peer === 'b'), 'logged'); await sleep(800)
+    assert.equal(t.logs.filter(l => l.event === 'peer_down' && l.node === 'a').length, 1); const d = a.status().peers.b; assert.equal(d.connected, false); assert.equal(d.down.state, 'down'); assert.ok(d.down.reason)
+  } finally { await t.end(); rmSync(root, {recursive: true, force: true}) }
 })
