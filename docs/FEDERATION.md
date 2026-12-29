@@ -82,7 +82,8 @@ while this machine has no scheduler, or when no report of that member is known f
 
 `mr fed doctor` checks this member and names a fix for each problem: links, scheduler, trust, voter flags, how the member was started and whether it comes back by
 itself, disk, memory, clock difference (right to about a second), unread and unanswered messages. Run it on each machine: it sees settings and startup only where it
-runs. Startup is checked on Windows only, and as far as the account may read it. Both commands only read. The doctor sends each trusted peer a signed ping, as members do anyway.
+runs. Startup is checked on Windows only, and as far as the account may read it:
+also whether the boot task or the entry for the sign-in starts the installed member, and not another folder or a Node that is gone. Both commands only read. The doctor sends each trusted peer a signed ping, as members do anyway.
 A clock difference is a finding only when it comes from a signed reply. A member more than 5 minutes off refuses the ping without a signature: that is shown as `unknown`, with
 what the answer claims, because anything on that port could have sent it. Compare the two clocks by hand.
 

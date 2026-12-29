@@ -131,14 +131,20 @@ test('doctor: links, trust, voter flags, clock and messages: each problem names 
 })
 
 test('doctor: how the member started, whether it comes back, disk and memory', () => {
-  const task = o => ({enabled: true, logon: 2, boot: true, repeats: true, result: 0x41301, ...o}), chain = (session, ...names) => names.map(name => ({name, session}))
-  const go = (p, key = 'dpapi-machine') => startChecks({task: null, run: false, chain: chain(0, 'node.exe', 'node.exe', 'svchost.exe'), ...p}, {key, running: true}).map(x => `${x.state} ${x.text}`)
+  const ENTRY = 'C:\\Apps\\federation\\mr.mjs', NODE = 'C:\\Program Files\\nodejs\\node.exe', cmd = (entry = ENTRY, node = NODE) => `"${node}" --disable-warning=ExperimentalWarning "${entry}" fed supervise`, RUN = 'conhost.exe --headless ' + cmd()
+  const task = o => ({command: cmd(), enabled: true, logon: 2, boot: true, repeats: true, result: 0x41301, ...o}), chain = (session, ...names) => names.map(name => ({name, session}))
+  const go = (p, key = 'dpapi-machine') => startChecks({task: null, run: false, chain: chain(0, 'node.exe', 'node.exe', 'svchost.exe'), ...p}, {key, running: true, entry: ENTRY, exists: f => [ENTRY, NODE].includes(f)}).map(x => `${x.state} ${x.text}`)
   let r = go({task: task()}); assert.match(r[0], /^ok started by the boot task; it is restarted/); assert.match(r[1], /^ok by itself when the computer starts, without a login, and a regular check/)
   assert.match(go({task: task({result: 0x41303})})[1], /^ok .*not proved/); assert.match(go({task: task({result: -2147023781})})[1], /^problem .*0x8007045B/i)
   assert.match(go({task: task({enabled: false})})[1], /^problem .*disabled/); assert.match(go({task: task({boot: false})})[1], /^problem .*does not start/); assert.match(go({task: task({logon: 3})})[1], /^problem/)
   assert.match(go({task: task()}, 'dpapi')[1], /^problem .*opens only after sign-in/); assert.match(go({task: 'denied'})[1], /^unknown a boot task exists/); assert.match(go({task: 'failed'})[1], /^unknown Windows did not say/)
-  r = go({run: true, chain: chain(1, 'node.exe', 'node.exe', 'conhost.exe')}, 'dpapi'); assert.match(r[0], /^ok started at sign-in/); assert.match(r[1], /^ok when this account signs in, not before/)
-  assert.match(go({run: true})[1], /^problem only when its account signs in/); assert.match(go({})[1], /^problem nothing starts this member again/)
+  // Something starts, but not this member.
+  for (const [command, re] of [[cmd('C:\\old checkout\\mr.mjs'), /starts C:\\old checkout\\mr\.mjs and not the installed member/], [cmd(ENTRY, 'C:\\gone\\node.exe'), /uses C:\\gone\\node\.exe, which is not there/], [cmd().replace('supervise', 'status'), /does not start the member/], ['"C:\\x.exe" ', /does not start the member/]]) {
+    for (const x of [go({task: task({command})})[1], go({run: 'conhost.exe --headless ' + command}, 'dpapi')[1]]) { assert.match(x, /^problem /); assert.match(x, re) }
+  }
+  assert.match(go({task: task({command: null})})[1], /^unknown .*could not be read/); assert.match(go({task: task({command: cmd(ENTRY.toUpperCase().replaceAll('\\', '/'))})}, 'dpapi-machine')[1], /which is not there/, 'the same place, written otherwise')
+  r = go({run: RUN, chain: chain(1, 'node.exe', 'node.exe', 'conhost.exe')}, 'dpapi'); assert.match(r[0], /^ok started at sign-in/); assert.match(r[1], /^ok when this account signs in, not before/)
+  assert.match(go({run: RUN})[1], /^problem only when its account signs in/); assert.match(go({})[1], /^problem nothing starts this member again/)
   assert.match(go({chain: chain(0, 'node.exe', 'node.exe', 'cmd.exe', 'sshd.exe')})[0], /^ok started over an SSH session, and may end/)
   assert.match(go({chain: chain(1, 'node.exe', 'powershell.exe')})[0], /^problem .*Nothing restarts it/); assert.match(go({chain: []})[0], /^unknown/)
   assert.equal(startChecks(null, {})[0].state, 'unknown')
