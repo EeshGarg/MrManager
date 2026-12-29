@@ -114,7 +114,7 @@ fast-forwards the checkout, installs the release and starts the member; how the 
 - One member updates at a time. The updating member holds one task of kind `member_update` in the ledger, with a 15 minute lease that ends by itself if the command is
   interrupted. `mr fed install` does not take this lock.
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
-  checkout are put back and the command ends with `E_ROLLED_BACK`. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
+  checkout are put back and the command ends with `E_ROLLED_BACK`. A new member that hangs is ended for that; no other process is. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
 - Run it as the account that runs the member. The first version with `sync` must be installed the old way. Nothing runs `sync` or makes a release by itself.
 
 **Signed releases:** each machine has its own list of keys that may sign a release, in `federation-signers` in its configuration folder. Only its owner changes it, on that machine:

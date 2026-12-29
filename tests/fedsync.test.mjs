@@ -2,11 +2,13 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
-import {execFileSync, spawnSync} from 'node:child_process'
+import {execFileSync, spawn, spawnSync} from 'node:child_process'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {FedNode, makeIdentity} from '../lib/fednode.mjs'
+import {restore} from '../lib/fedcli.mjs'
+import {resolvePaths} from '../lib/paths.mjs'
 import {addSigner, listSigners, removeSigner, showSigners, signerOf} from '../lib/fedsign.mjs'
 import {SHARED, buildOf, clusterBlocks, compare, lock, readBuild, sync, versionWarning, writeBuild} from '../lib/fedsync.mjs'
 
@@ -170,6 +172,27 @@ test('a job that starts between the check and the update stops the update before
     const go = install => sync({source: r.mine, app, signers: r.signers, local, install, restore: async () => {}, apply: true, verifyMs: 0})
     await assert.rejects(go(async () => assert.fail('must not install')), {code: 'E_BUSY'}); assert.equal(git(r.mine, 'rev-parse', 'HEAD'), r.first); assert.deepEqual(sent.slice(-2), ['hold0', 'finish'], 'work may start again and the lock is free')
   } finally { r.end() }
+})
+
+// An installed folder with these files, beside the version before it.
+const folder = (dir, from, change = x => x) => { for (const f of PARTS) cpSync(join(from, f), join(dir, f), {recursive: true}); const f = join(dir, 'lib', 'fedcli.mjs'); writeFileSync(f, change(readFileSync(f, 'utf8'))) }
+const HANGS = x => x.replace("case 'run': return runNode(paths)", "case 'run': { const {createServer} = await import('node:net'); createServer(s => s.on('error', () => {})).listen(need(paths).port, '127.0.0.1'); return new Promise(() => {}) }")
+test('going back to the previous version also works when the new member hangs', {skip: process.platform !== 'win32', timeout: 200000}, async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedhang-')), app = join(root, 'app', 'federation'), env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file'}, before = process.env.MR_SECRET_BACKEND, p = resolvePaths(env)
+  const mr = (...a) => JSON.parse(spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', ...a], {env, encoding: 'utf8', windowsHide: true, timeout: 60000}).stdout), kids = []
+  const hang = dir => { const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(dir, 'mr.mjs'), 'fed', 'run'], {env, stdio: 'ignore', windowsHide: true}); kids.push(c); return c }
+  process.env.MR_SECRET_BACKEND = 'file'; process.env.MR_ROOT = root
+  try {
+    mr('init', '--id', 'solo', '--cluster', 'c', '--voters', 'solo', '--congress', 'solo', '--port', String(await port()))
+    folder(app, REPO, HANGS); folder(app + '.previous', REPO); writeBuild(app, {commit: B, dirty: false}); writeBuild(app + '.previous', {commit: A, dirty: false})
+    const stuck = hang(app); await until(() => mr('status').error?.code === 'E_TIMEOUT', 'it listens and says nothing', 90000)
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', join(root, 'elsewhere', 'mr.mjs'), 'fed', 'run'], {stdio: 'ignore', windowsHide: true}); kids.push(other)
+    const r = await restore(p, true); assert.equal(r.commit, A); assert.equal(readBuild(app).commit, A)
+    assert.notEqual(stuck.exitCode ?? stuck.signalCode, null, 'the hung member was ended'); assert.equal(other.exitCode ?? other.signalCode, null, 'a member of another folder was not')
+  } finally {
+    for (const c of kids) c.kill('SIGKILL'); mr('stop'); if (before === undefined) delete process.env.MR_SECRET_BACKEND; else process.env.MR_SECRET_BACKEND = before; delete process.env.MR_ROOT
+    await sleep(2500); rmSync(root, {recursive: true, force: true, maxRetries: 20, retryDelay: 200})
+  }
 })
 
 test('a real member: sync installs the release and proves it runs; a release that does not run is taken back', {skip: process.platform !== 'win32', timeout: 400000}, async () => {
