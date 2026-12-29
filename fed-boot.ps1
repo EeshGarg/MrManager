@@ -12,7 +12,10 @@ if ($found.Count -ne 1) { Write-Host "STOPPED: expected one installed member on 
 $m = $found[0]
 $user = ([Security.Principal.SecurityIdentifier]$m.sid).Translate([Security.Principal.NTAccount]).Value
 $node = @("$env:ProgramFiles\nodejs\node.exe") + @(Get-ChildItem "$($m.dir)\AppData\Local" -Filter node.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | ForEach-Object FullName) + @(Get-Command node.exe -ErrorAction SilentlyContinue | ForEach-Object Source) |
-  Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Where-Object { $v = [version]((& $_ --version) -replace '^v', ''); $v -ge [version]'22.13.0' } | Select-Object -First 1
+  Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Where-Object {
+    # Read the version from the file. Never run it: it can sit in a folder the fleet account may write to, and this window is an administrator's.
+    $i = (Get-Item -LiteralPath $_).VersionInfo; [version]::new($i.FileMajorPart, $i.FileMinorPart, $i.FileBuildPart) -ge [version]'22.13.0'
+  } | Select-Object -First 1
 if (-not $node) { Write-Host 'STOPPED: no Node 22.13 or later found.' -ForegroundColor Red; return }
 $port = 48750; try { $p = (Get-Content -LiteralPath $m.cfg -Raw | ConvertFrom-Json).port; if ($p) { $port = $p } } catch {}
 Write-Host "account: $user`nnode:    $node`nmember:  $($m.mr)`nport:    $port"

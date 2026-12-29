@@ -187,9 +187,10 @@ test('an owner command given during a scheduler change waits for the new schedul
   try {
     await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
     const old = t.leader().cfg.id, n = Object.values(t.nodes).find(x => x.cfg.id !== old)
-    await t.halt(old); await until(() => !n.raft.leader, 'scheduler lost', 5000)
+    const changed = n.raft.onChange, lost = new Promise(ok => { n.raft.onChange = () => { changed(); if (!n.raft.leader) ok() } })   // the gap can be shorter than a poll
+    const halted = t.halt(old); await lost; n.raft.onChange = changed
     const r = await n.dispatch(n.cfg.id, {type: 'propose', cmd: {op: 'record', record: {type: 'directive', key: 'k', cls: 'L1', body: {}}}})
-    assert.equal(r.rev, 1); assert.equal(n.raft.state.records['directive/k'] === undefined || n.raft.state.records['directive/k'].rev === 1, true)
+    assert.equal(r.rev, 1); assert.equal(n.raft.state.records['directive/k'] === undefined || n.raft.state.records['directive/k'].rev === 1, true); await halted
   } finally { await t.end() }
 })
 
@@ -254,7 +255,7 @@ test('machine-scoped secret for headless accounts: round trip, file restricted t
 })
 
 test('promotion needs every voter to accept the new one; a full ledger refuses growth but not results; messages belong to their publisher', async () => {
-  const t = await team(['a', 'b', 'z'], {voters: ['a', 'b'], opts: {sizeMs: 0, runJob: async () => ({success: true, result: {}})}})
+  const t = await team(['a', 'b', 'z'], {voters: ['a', 'b'], opts: {sizeMs: 0, timing: {...timing, electionMin: 3000}, runJob: async () => ({success: true, result: {}})}})   // one scheduler throughout
   try {
     await until(() => ['a', 'b'].every(i => t.nodes[i].raft.leader), 'scheduler')
     const l = t.leader(), o = t.nodes[l.cfg.id === 'a' ? 'b' : 'a'], ask = () => l.dispatch(l.cfg.id, {type: 'promotable', node: 'z'})
