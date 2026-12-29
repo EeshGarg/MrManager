@@ -18,7 +18,11 @@ $node = @("$env:ProgramFiles\nodejs\node.exe") + @(Get-ChildItem "$($m.dir)\AppD
   } | Select-Object -First 1
 if (-not $node) { Write-Host 'STOPPED: no Node 22.13 or later found.' -ForegroundColor Red; return }
 $port = 48750; try { $p = (Get-Content -LiteralPath $m.cfg -Raw | ConvertFrom-Json).port; if ($p) { $port = $p } } catch {}
-Write-Host "account: $user`nnode:    $node`nmember:  $($m.mr)`nport:    $port"
+Write-Host "machine: $env:COMPUTERNAME`naccount: $user`nnode:    $node`nmember:  $($m.mr)`nport:    $port"
+# A key tied to the account's Windows login is locked until that account signs in, so a boot task could not use it. An unreadable file is a machine key: only the account and SYSTEM may open it.
+$k = ''; try { $k = (Get-Content -LiteralPath "$($m.dir)\AppData\Roaming\MrManager\credentials\federation-key.secret" -Raw -ErrorAction Stop | ConvertFrom-Json).backend } catch {}
+if ($k -eq 'dpapi') { Write-Host "STOPPED: on $env:COMPUTERNAME the member key opens only after $user signs in. Nothing was changed. It already starts at sign-in." -ForegroundColor Red; return }
+$before = [bool](Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)
 if ($env:MRFED_DRY) { return }
 try {
   $a = New-ScheduledTaskAction -Execute $node -Argument "--disable-warning=ExperimentalWarning `"$($m.mr)`" fed supervise"
@@ -27,5 +31,7 @@ try {
   Register-ScheduledTask -TaskName $name -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $u -Settings $s -Force -ErrorAction Stop | Out-Null
   Start-ScheduledTask -TaskName $name -ErrorAction Stop
 } catch { Write-Host "STOPPED: Windows refused the task: $($_.Exception.Message)" -ForegroundColor Red; return }
+# With a member already running, the task's own copy exits at once, so an open port proves nothing about the task.
+if ($before) { Write-Host "ADDED, NOT PROVED: a member was already running on $env:COMPUTERNAME, so the boot task has not been tested. It takes over at the next start." -ForegroundColor Yellow; return }
 for ($i = 0; $i -lt 30; $i++) { Start-Sleep 1; if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Write-Host 'DONE: the member runs and will start at every boot.' -ForegroundColor Green; return } }
 Write-Host ('NOT RUNNING: the task exists, but the member did not start. Task result: 0x{0:X}' -f (Get-ScheduledTaskInfo $name).LastTaskResult) -ForegroundColor Red
