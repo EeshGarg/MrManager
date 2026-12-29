@@ -28,6 +28,8 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
 
 - Each machine has its own Ed25519 key in the OS credential store. Only public keys are exchanged. Requests and replies are signed;
   replayed, altered or foreign-cluster messages are refused. Clocks must agree within 5 minutes.
+- Only voters, and peers the owner marked `--voter`, may take part in elections or replicate the ledger. A learner can only receive it.
+- A directive or message can be changed only by the machine that published it.
 - Members listen on loopback only. Machines are linked by an SSH forward, which encrypts the traffic. Peer URLs that are not loopback are refused.
 - A peer may act only for itself. Membership changes and cancellation come only from the local owner CLI on the current scheduler.
 - L3 and L4 tasks and records are refused. MrsKnowledge is L4: its records are **not** synchronized; `knowledge_ref` holds only an L0-L2 pointer.
@@ -65,8 +67,9 @@ On the machine that can log in to the other over SSH, before `install`: `mr fed 
 **A key for the link only:** `mr fed tunnel-key --listen 48751` prints one restricted `authorized_keys` line for the other machine. Use a different
 port for each pair of machines. With three voters every pair needs its own link: a link relayed through a third machine is lost with that machine.
 
-**Adding a machine** (Bessie, cloud, others): run `init` there with the *original* `--voters` list, exchange keys with every member, then on
-the scheduler `mr fed member add-learner <node>` and, once it has caught up, `mr fed member promote <node>`. No redesign and no restart of the ledger.
+**Adding a machine** (another computer, cloud): run `init` there with the *original* `--voters` list, exchange keys with every member (`mr fed trust
+<node> <key> --voter` if it is to become a voter), then on the scheduler `mr fed member add-learner <node>` and, once it has caught up,
+`mr fed member promote <node>`. Promotion is refused unless every voter is connected and accepts the new one. No redesign and no restart of the ledger.
 
 ## Jobs and reports
 
@@ -87,4 +90,6 @@ Repositories are registered only if `repos: {roots, allow}` in `federation.json`
 
 MrsKnowledge record sync (forbidden by its class), temperature-based throttling, and automatic transfer of jobs from the existing `compute_queue`
 (docs/MRLAN.md) into this ledger: both queues exist, and `mr fed daemon` can only read and use the old one. Do not submit the same work to both.
+The ledger never deletes directives, messages, repository records or report names. The scheduler refuses new ones once the ledger reaches 24 MiB (a
+snapshot must fit into one 32 MiB request); trimming them needs a new ledger rule and therefore the same version on every member.
 Automatic CPU use across processor groups and the headless boot task were written on Windows 11; other Windows versions are untested.

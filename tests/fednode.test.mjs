@@ -1,7 +1,7 @@
 // Federation members over real signed HTTP, including separate OS processes that are killed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync} from 'node:fs'
 import {createServer} from 'node:net'
 import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
@@ -251,6 +251,55 @@ test('machine-scoped secret for headless accounts: round trip, file restricted t
     assert.equal(JSON.parse(raw).backend, 'dpapi-machine'); assert.equal(raw.includes('value-1'), false); assert.equal(readSecret(p, 'k'), 'value-1')
     assert.equal(execFileSync('icacls.exe', [f], {encoding: 'utf8', windowsHide: true}).match(/:\([^\n]*\)/g).length, 2, 'this account and SYSTEM only')
   } finally { rmSync(root, {recursive: true, force: true}) }
+})
+
+test('promotion needs every voter to accept the new one; a full ledger refuses growth but not results; messages belong to their publisher', async () => {
+  const t = await team(['a', 'b', 'z'], {voters: ['a', 'b'], opts: {sizeMs: 0, runJob: async () => ({success: true, result: {}})}})
+  try {
+    await until(() => ['a', 'b'].every(i => t.nodes[i].raft.leader), 'scheduler')
+    const l = t.leader(), o = t.nodes[l.cfg.id === 'a' ? 'b' : 'a'], ask = () => l.dispatch(l.cfg.id, {type: 'promotable', node: 'z'})
+    assert.deepEqual((await ask()).refused.sort(), ['a', 'b'])
+    l.cfg.peers.z.voter = true; assert.deepEqual(await ask(), {ok: false, refused: [o.cfg.id]}); o.cfg.peers.z.voter = true; assert.equal((await ask()).ok, true)
+    await assert.rejects(t.nodes.z.call(l.cfg.id, {type: 'accepts', node: 'z'}).then(() => t.nodes.z.call(l.cfg.id, {type: 'promotable', node: 'z'})), {code: 'E_FORBIDDEN'})
+    const rec = (n, key, body) => n.propose({op: 'record', record: {type: 'directive', key, cls: 'L1', body}})
+    assert.equal((await rec(l, 'm1', {x: 1})).ok, true); assert.equal((await rec(o, 'm1', {x: 2})).code, 'E_FORBIDDEN'); assert.equal((await rec(l, 'm1', {x: 3})).rev, 2)
+    l.opts.maxState = 10
+    assert.equal((await rec(o, 'm2', {})).code, 'E_LIMIT'); assert.equal((await submit(o, 'more')).code, 'E_LIMIT'); assert.equal((await rec(l, 'm1', {x: 4})).rev, 3)
+  } finally { await t.end() }
+})
+
+test('after low memory a member pauses, so a returned task is not taken straight back', async () => {
+  let free = 64000, starts = 0
+  const t = await team(['a'], {opts: {free: () => free, restMs: 1500, runJob: (x, o) => new Promise((ok, no) => { starts++; if (starts > 1) return ok({success: true, result: {}}); o.signal.addEventListener('abort', () => { free = 64000; no(Object.assign(Error('a'), {code: 'E_ABORTED'})) }); free = 1000 })}})
+  try {
+    const a = t.nodes.a; await until(() => a.raft.role === 'leader', 'scheduler'); await submit(a, 'm')
+    await until(() => a.raft.state.tasks.m.last_loss === 'released', 'returned'); await sleep(600); assert.equal(starts, 1)
+    await until(() => a.raft.state.tasks.m.state === 'done', 'runs after the pause'); assert.equal(starts, 2)
+  } finally { await t.end() }
+})
+
+test('a finished file never replaces another, and an output folder cannot leave its root through a junction', () => {
+  const d = mkdtempSync(join(tmpdir(), 'mr-fedplace-')), base = join(d, 'base'), other = join(d, 'other')
+  try {
+    mkdirSync(base); mkdirSync(other); writeFileSync(join(base, 'x'), 'mine'); writeFileSync(join(base, 't'), 'new')
+    assert.throws(() => jobs.placeNew(join(base, 't'), join(base, 'x')), {code: 'E_CONFLICT'}); assert.equal(readFileSync(join(base, 'x'), 'utf8'), 'mine')
+    jobs.placeNew(join(base, 't'), join(base, 'y')); assert.equal(readFileSync(join(base, 'y'), 'utf8'), 'new'); assert.equal(existsSync(join(base, 't')), false)
+    symlinkSync(other, join(base, 'j'), 'junction')
+    assert.throws(() => jobs.insideDir(base, join(base, 'j', 'deep', 'f')), {code: 'E_FORBIDDEN'}); assert.equal(existsSync(join(other, 'deep')), false)
+    jobs.insideDir(base, join(base, 'ok', 'deep', 'f')); assert.ok(existsSync(join(base, 'ok', 'deep')))
+  } finally { rmSync(d, {recursive: true, force: true}) }
+})
+
+test('one supervisor per member: a second one ends at once', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedsup-')), k = makeIdentity(), prt = await port(), env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file'}, p = resolvePaths(env)
+  const cfg = {id: 'solo', cluster: 'c', voters: ['solo'], congress: 'solo', port: prt}
+  mkdirSync(p.config, {recursive: true}); writeFileSync(join(p.config, 'federation.json'), JSON.stringify(cfg)); writeSecret(p, 'federation-key', k.priv, {env})
+  const n = await new FedNode({cfg, priv: k.priv, dir: join(root, 'n'), opts: {timing, ...roomy, log: () => {}}}).start()
+  try {
+    const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', 'supervise'], {env, stdio: 'ignore', windowsHide: true}), t = setTimeout(() => c.kill('SIGKILL'), 30000)
+    assert.equal(await new Promise(r => c.once('exit', r)), 0); clearTimeout(t)
+    await assert.rejects(n.dispatch('b', {type: 'daemon', op: 'council'}, n.born - 1), {code: 'E_BUSY'}, 'no replay after a restart')
+  } finally { await n.stop(); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
 })
 
 test('tunnel arguments: both directions on loopback, no option injection, host key must be known', () => {

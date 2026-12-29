@@ -141,6 +141,20 @@ test('membership grows one voter at a time: a third machine joins as learner, is
   } finally { c.end() }
 })
 
+test('only voters may elect or replicate; an approved peer still reaches a node whose member list is old', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedvote-')), store = new RaftStore(join(dir, 'a.sqlite'))
+  const n = new Raft({id: 'a', voters: ['a', 'b'], store, timing: T, send: async () => { throw Error('down') }, mayVote: p => p === 'new'})
+  try {
+    n.start(); const bad = {term: 99, idx: 9, snapTerm: 9, state: newState(['evil']), prevIdx: 0, prevTerm: 0, entries: [], commit: 0, lastIdx: 9, lastTerm: 9}
+    for (const type of ['prevote', 'vote', 'append', 'snapshot']) assert.throws(() => n.receive('evil', {...bad, type}), {code: 'E_FORBIDDEN'})
+    assert.ok(n.term < 99); assert.deepEqual(n.state.members.voters, ['a', 'b'])
+    const m = {type: 'append', term: n.term + 5, prevIdx: 0, prevTerm: 0, commit: 0, entries: []}
+    assert.equal(n.receive('b', m).ok, true); assert.equal(n.receive('new', {...m, term: m.term + 1}).ok, true)
+    n.receive('new', {...m, term: m.term + 1, entries: [{idx: 1, term: m.term + 1, cmd: {op: 'members', members: {voters: ['a', 'b', 'z'], learners: []}, t: 1}}]})
+    assert.equal(n.receive('z', {...m, term: m.term + 2, prevIdx: 1, prevTerm: m.term + 1}).ok, true, 'a voter from the log is accepted at once')
+  } finally { n.stop(); store.close(); rmSync(dir, {recursive: true, force: true}) }
+})
+
 test('ledger rules: classification, fencing, expiry, retries, dedupe key, late results, new leader', () => {
   const st = newState(['a', 'b']); let i = 0, t = 1000
   const go = (c, dt = 0) => apply(st, {node: 'a', ...c, t: t += dt}, ++i)
