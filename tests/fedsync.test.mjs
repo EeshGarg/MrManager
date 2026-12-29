@@ -283,5 +283,10 @@ test('a real member: sync installs the release and proves it runs; a release tha
     const bad = mr('sync', '--apply'); assert.equal(bad.error?.code, 'E_ROLLED_BACK', JSON.stringify(bad)); await until(() => mr('status').scheduling, 'scheduler', 60000); assert.equal(mr('tasks').some(x => x.kind === 'member_update' && ['queued', 'claimed'].includes(x.state)), false, 'the lock is free after a rollback'); assert.equal(at(), c2b); assert.notEqual(c3, c2b)
     await kill(c3); await sleep(1000); const back = mr('start'); assert.deepEqual([back.recovered, back.commit], ['rolled_back', c2b], JSON.stringify(back)); assert.equal(at(), c2b)
     await free(); const s = mr('status'); assert.equal(s.commit, c2b); await until(() => mr('status').nodes.solo.commit === c2b, 'recorded'); assert.equal(mr('tasks').some(x => x.kind === 'member_update' && ['queued', 'claimed'].includes(x.state)), false, 'the lock is free')
-  } finally { mr('stop'); await sleep(2500); r.end() }
+  } finally {
+    mr('stop'); await sleep(2500)
+    // A supervisor whose installer was killed while creating it stays behind, suspended, and never runs.
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', "Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:MR_ROOT) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; exit 0"], {env, windowsHide: true, stdio: 'ignore'})
+    r.end()
+  }
 })
