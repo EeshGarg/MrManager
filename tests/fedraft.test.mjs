@@ -208,6 +208,29 @@ test('only voters may elect or replicate; an approved peer still reaches a node 
   } finally { n.stop(); store.close(); rmSync(dir, {recursive: true, force: true}) }
 })
 
+test('a voter never grants two votes in one term, including to the node it believes is leader', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedonce-')), store = new RaftStore(join(dir, 'a.sqlite'))
+  const n = new Raft({id: 'a', voters: ['a', 'b', 'c'], store, timing: T, send: async () => { throw Error('down') }})
+  try {
+    n.start()
+    const ask = (from, term, type = 'vote') => n.receive(from, {type, term, lastIdx: 0, lastTerm: 0}).granted
+    const lead = (from, term) => assert.equal(n.receive(from, {type: 'append', term, prevIdx: 0, prevTerm: 0, commit: 0, entries: []}).ok, true)
+    assert.equal(ask('c', 5), true)
+    assert.equal(ask('b', 5), false, 'the vote of term 5 is taken')
+    lead('b', 5)
+    assert.equal(ask('b', 5), false, 'not to the leader either')
+    assert.equal(ask('c', 6), false, 'another node while the leader is heard')
+    assert.equal(ask('b', 6, 'prevote'), true, 'the leader itself has given up its role')
+    assert.equal(ask('b', 6), true)
+    assert.equal(ask('c', 6), false)
+    lead('c', 7)   // a term in which this voter has not voted yet
+    assert.equal(ask('c', 7), true)
+    n.heard = -Infinity
+    assert.equal(ask('b', 7), false, 'still one vote after the leader fell silent')
+    assert.deepEqual(store.get('hard'), {term: 7, votedFor: 'c'})
+  } finally { n.stop(); store.close(); rmSync(dir, {recursive: true, force: true}) }
+})
+
 test('ledger rules: classification, fencing, expiry, retries, dedupe key, late results, new leader', () => {
   const st = newState(['a', 'b']); let i = 0, t = 1000
   const go = (c, dt = 0) => apply(st, {node: 'a', ...c, t: t += dt}, ++i)

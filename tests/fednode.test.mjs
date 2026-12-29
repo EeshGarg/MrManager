@@ -228,11 +228,11 @@ test('separate processes: two voters of three keep their scheduler through one h
   assert.equal((await own(leader, {type: 'propose', cmd: {op: 'submit', task: {id: 'slow', kind: 'k', cls: 'L1', params: {}}}})).ok, true, 'a write still commits')
 }))
 
-test('separate processes: an 18 s stall of the path takes the scheduler away without ever giving two, and it is back seconds after the path', () => survivors(async ({link, own, seen, leader, term}) => {
+for (const [name, stall] of [['an 18 s', 18000], ['a 7 s', 7000]]) test(`separate processes: ${name} stall of the path takes the scheduler away without ever giving two, and it is back seconds after the path`, () => survivors(async ({link, own, seen, leader, term}) => {
   const byTerm = new Map(), note = list => { for (const s of list) if (s.role === 'leader') { assert.equal(byTerm.get(s.term) ?? s.id, s.id, 'two leaders in term ' + s.term); byTerm.set(s.term, s.id) } }
   link.stalled = true
   const t0 = Date.now()
-  while (Date.now() - t0 < 18000) {
+  while (Date.now() - t0 < stall) {
     const list = await seen(); note(list)
     if (Date.now() - t0 > 9000) for (const s of list) assert.notEqual(s.role, 'leader', s.id + ' leads without a majority, ' + (Date.now() - t0) + ' ms into the stall')
     await sleep(200)
