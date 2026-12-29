@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {Worker} from 'node:worker_threads'
 import {Raft, RaftStore} from '../lib/fedraft.mjs'
 import {apply, newState} from '../lib/fedledger.mjs'
 
@@ -40,6 +41,46 @@ function cluster(ids, {timing = {}, voters = ids, lossy = 0, seed = 1} = {}) {
 const task = (id, o = {}) => ({op: 'submit', id: 's-' + id, node: 'a', task: {id, kind: 'k', cls: 'L1', params: {}, ...o}})
 const offer = {kinds: ['k'], max_class: 'L1', mem_mib: 4096, cpus: 4}
 const claim = (node, id, ttl = 60000) => ({op: 'claim', id, node, offer, ttl})
+
+test('a commit that takes over 500 ms is logged with its operation, at most one line per interval', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedslowc-')), file = join(dir, 's.sqlite'), lines = []
+  const store = new RaftStore(file, {log: (event, d) => lines.push({event, ...d})})
+  // another connection holds the write lock for 800 ms, so the commit here waits for it as it would for a slow disk
+  const held = async () => {
+    const w = new Worker(`const {workerData, parentPort} = require('node:worker_threads'), {DatabaseSync} = require('node:sqlite')
+      const db = new DatabaseSync(workerData); db.exec('BEGIN IMMEDIATE'); parentPort.postMessage('locked'); setTimeout(() => { db.exec('COMMIT'); db.close() }, 800)`, {eval: true, workerData: file})
+    const gone = new Promise(r => w.once('exit', r))
+    await new Promise(r => w.once('message', r))
+    return {gone}
+  }
+  try {
+    store.append([{idx: 1, term: 1, cmd: {}}]); assert.deepEqual(lines, [], 'a quick commit is not logged'); assert.equal(store.last.step, 'append')
+    let {gone} = await held(); store.append([{idx: 2, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 1); assert.equal(lines[0].event, 'slow_commit'); assert.equal(lines[0].op, 'append'); assert.ok(lines[0].ms > 500, lines[0].ms + ' ms')
+    ;({gone} = await held()); store.append([{idx: 3, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 1, 'the second one within the interval is only counted')
+    store.slowEveryMs = 0
+    ;({gone} = await held()); store.append([{idx: 4, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 2); assert.equal(lines[1].suppressed, 1)
+    store.slowMs = -1
+    store.set('hard', {term: 1}); store.snapshot({idx: 1, term: 1, state: {}}); store.outboxAdd('i', null, {}); store.outboxDrop(1)
+    assert.deepEqual(lines.slice(2).map(l => l.op), ['persist', 'snapshot', 'outbox_add', 'outbox_drop'], 'every write is timed, a nested one once')
+  } finally { store.close(); rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+test('a scheduler that gets no answers at all steps down within the election time of its cut, not later', async () => {
+  const electionMin = 1500, c = cluster(['a', 'b', 'c'], {timing: {heartbeat: 200, electionMin, electionSpread: 400}})
+  try {
+    await until(() => c.leader(), 'first leader'); await c.propose(task('t0'))
+    const old = c.leader(); await sleep(1000)
+    c.net.hold = (from, to) => from === old.id || to === old.id ? new Promise(() => {}) : undefined   // nothing arrives and nothing fails
+    const t0 = performance.now()
+    await until(() => old.role !== 'leader', 'stepped down')
+    const took = performance.now() - t0
+    assert.ok(took <= electionMin + 250, 'stepped down after ' + Math.round(took) + ' ms')
+    await assert.rejects(old.propose(task('late')), {code: 'E_NOT_LEADER'})
+  } finally { c.end() }
+})
 
 test('three voters elect one scheduler; killing it fails over and nothing is lost or run twice', async () => {
   const c = cluster(['a', 'b', 'c'])

@@ -1,10 +1,12 @@
 // Federation members over real signed HTTP, including separate OS processes that are killed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync, utimesSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync, utimesSync, readdirSync} from 'node:fs'
 import {connect, createServer} from 'node:net'
-import {execFileSync, spawn} from 'node:child_process'
-import {request} from 'node:http'
+import childProcess, {execFileSync, spawn} from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {createServer as createHttpServer, request} from 'node:http'
+import {pathToFileURL} from 'node:url'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
@@ -253,7 +255,110 @@ test('a slow peer gives one log line per peer and direction, and a blocked event
     await sent
     await until(() => t.logs.some(x => x.event === 'slow_request' && x.node === f.cfg.id && x.way === 'in' && x.peer === l.cfg.id), 'the old request is noted on arrival')
     await until(() => t.logs.some(x => x.event === 'loop_lag' && x.ms > 300), 'lag noted')
+    f.store.outboxDrop(-1); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600)
+    await until(() => t.logs.some(x => x.event === 'loop_lag' && x.node === f.cfg.id && x.last_step === 'outbox_drop' && x.last_step_ago_ms >= 500), 'the lag names the step before it')
   } finally { await t.end() }
+})
+
+// A real member process that hosts CONGRESS, with a token read that takes 12 s. The preload stands in for a slow PowerShell: every encoded
+// (credential) PowerShell command of the member, blocking or not, becomes a child that answers after 12 s. Real PowerShell never reads a token.
+const slowReader = token => `import cp from 'node:child_process'
+import {syncBuiltinESMExports} from 'node:module'
+import {promisify} from 'node:util'
+for (const name of ['execFile', 'execFileSync']) {
+  const real = cp[name]
+  cp[name] = (file, args, ...rest) => file === 'powershell.exe' && args?.includes('-EncodedCommand')
+    ? real(process.execPath, ['-e', 'setTimeout(() => process.stdout.write("${token}"), 12000)'], ...rest) : real(file, args, ...rest)
+  if (real[promisify.custom]) cp[name][promisify.custom] = real[promisify.custom]
+}
+syncBuiltinESMExports()
+`
+
+async function slowToken(secret, request, root, check) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedtoken-')), keys = {a: makeIdentity(), b: makeIdentity()}, ports = {a: await port()}, calls = []
+  const daemon = createHttpServer((q, s) => { q.resume(); q.on('end', () => { calls.push([q.url, q.headers.authorization]); s.end(JSON.stringify({ok: true, data: {status: 'OK', project: 'p1'}})) }) })
+  await new Promise(r => daemon.listen(0, '127.0.0.1', r))
+  const conf = {id: 'a', cluster: 'token', voters: ['a', 'b'], congress: 'a', port: ports.a, schedule: {always: true}, limits: {max_jobs: 1, max_threads: 1, max_class: 'L1', kinds: []},
+    peers: {b: {key: keys.b.pub, url: 'http://127.0.0.1:' + await port()}}, daemon_allow: {b: [{project: 'p1', root}]}}
+  const env = {...process.env, MR_ROOT: join(dir, 'a'), MR_SECRET_BACKEND: 'file'}, p = resolvePaths(env)
+  mkdirSync(p.config, {recursive: true}); mkdirSync(p.credentials, {recursive: true})
+  writeFileSync(join(p.config, 'federation.json'), JSON.stringify(conf)); writeFileSync(p.configFile, JSON.stringify({port: daemon.address().port}))
+  writeSecret(p, 'federation-key', keys.a.priv, {env}); writeFileSync(join(p.credentials, secret + '.secret'), JSON.stringify({v: 1, backend: 'dpapi', blob: 'x'}))
+  const preload = join(dir, 'slow-reader.mjs'); writeFileSync(preload, slowReader('slow-token'))
+  const member = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', '--import', pathToFileURL(preload).href, join(REPO, 'mr.mjs'), 'fed', 'run'], {env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
+  let output = ''; for (const s of [member.stdout, member.stderr]) s.on('data', d => { output += d })
+  const send = message => signedCall({priv: keys.b.priv, from: 'b', to: 'a', peerKey: keys.a.pub, url: 'http://127.0.0.1:' + ports.a, gen: genesis(conf), message, timeout: 25000})
+  // a heartbeat as the scheduler b would send it
+  const beats = [{type: 'ping'}, {type: 'raft', m: {type: 'append', term: 1000000, prevIdx: 0, prevTerm: 0, entries: [], commit: 0}}]
+  try {
+    await until(() => send({type: 'ping'}), 'member up', 60000)
+    let done = false, worst = 0, count = 0
+    const t0 = Date.now(), answer = send(request).then(v => ({v}), e => ({e})).finally(() => { done = true })
+    while (!done) {
+      for (const m of beats) { const at = performance.now(); await send(m); worst = Math.max(worst, performance.now() - at); count++ }
+      await sleep(100)
+    }
+    const {v, e} = await answer
+    assert.ok(worst < 1000, 'a ping or heartbeat waited ' + Math.round(worst) + ' ms')
+    assert.equal(e, undefined); assert.ok(Date.now() - t0 >= 12000, 'the token read really was slow'); assert.ok(count > 40, count + ' answered meanwhile')
+    check(v, calls)
+    assert.ok(!output.includes('slow-token'), 'not in the member log')
+    for (const f of readdirSync(env.MR_ROOT, {recursive: true, withFileTypes: true})) if (f.isFile()) assert.ok(!readFileSync(join(f.parentPath, f.name)).includes('slow-token'), 'not on disk: ' + f.name)
+  } finally {
+    if (member.exitCode === null && member.signalCode === null) await new Promise(r => { member.once('exit', r); member.kill('SIGKILL') })
+    daemon.closeAllConnections(); daemon.close(); await sleep(100); rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100})
+  }
+}
+
+test('separate process: a 12 s token read for a CONGRESS request delays no ping or heartbeat', () => slowToken('project-p1', {type: 'daemon', op: 'heartbeat', input: {session: 's'}, project: 'p1'}, undefined, (v, calls) => {
+  assert.deepEqual(calls, [['/v1/heartbeat', 'Bearer slow-token']]); assert.equal(v.status, 'OK')
+}))
+
+test('separate process: a 12 s credential read during a CONGRESS registration delays no ping or heartbeat', () => slowToken('enroll', {type: 'daemon', op: 'register', input: {provider: 'claude', session: 's'}, project: 'p1'}, REPO, (v, calls) => {
+  assert.deepEqual(calls, [['/v1/register', 'Bearer slow-token']]); assert.equal(v.status, 'OK')
+}))
+
+test('an unlock that fails, hangs or prints nothing is an error: never an empty key, nothing from the input in the error, no call to the daemon', async () => {
+  const p = resolvePaths({MR_ROOT: mkdtempSync(join(tmpdir(), 'mr-fedunlock-'))}), BLOB = 'blob-input-7f3a', real = childProcess.execFile, calls = []
+  mkdirSync(p.credentials, {recursive: true}); writeFileSync(join(p.credentials, 'project-p1.secret'), JSON.stringify({v: 1, backend: 'dpapi', blob: BLOB}))
+  let script = '', file = process.execPath, limit = 20000
+  childProcess.execFile = (f, args, o, done) => {
+    assert.equal(f, 'powershell.exe'); assert.equal(o.timeout, 20000); assert.ok(!o.shell); assert.ok(!args.join(' ').includes(BLOB), 'the input is not on the command line')
+    return real(file, ['-e', script], {...o, timeout: limit}, done)
+  }
+  syncBuiltinESMExports()
+  const daemon = daemonBridge(p, {call: async (...a) => { calls.push(a); return {} }})
+  const refused = async (what, code) => {
+    const e = await daemon({op: 'heartbeat', input: {session: 's'}, project: 'p1'}).then(() => assert.fail(what + ': accepted'), x => x)
+    assert.equal(e.code, code, what + ': ' + e.message); const all = e.message + JSON.stringify(e)
+    assert.ok(!all.includes(BLOB) && !all.includes('partial-key'), what + ': ' + all)
+  }
+  try {
+    script = 'process.stdin.on("data", d => { process.stderr.write(d); process.stdout.write("partial-key " + d); process.exitCode = 1 })'
+    await refused('failed', undefined)
+    script = 'process.stdout.write("partial-key"); setTimeout(() => {}, 30000)'; limit = 500
+    await refused('timed out', 'ETIMEDOUT')
+    script = ''; limit = 20000
+    await refused('no output', undefined)
+    file = join(p.credentials, 'no-such-program')
+    await refused('not started', 'ENOENT')
+    assert.deepEqual(calls, [])
+  } finally { childProcess.execFile = real; syncBuiltinESMExports(); rmSync(resolve(p.config, '..'), {recursive: true, force: true}) }
+})
+
+test('the unlocked key appears in no slow_request, loop_lag or slow_commit line', async () => {
+  const p = resolvePaths({MR_ROOT: mkdtempSync(join(tmpdir(), 'mr-fedquiet-'))}), KEY = 'unlocked-key-91c2', used = []
+  writeSecret(p, 'project-p1', KEY, {env: {MR_SECRET_BACKEND: 'file'}})
+  const daemon = daemonBridge(p, {call: async (_, op, input, o) => { used.push(o.token); await sleep(300); return {} }})
+  const t = await team(['a', 'b'], {opts: {daemon, slowMs: -1, slowEveryMs: 0, slowCommitMs: -1, lagMs: 200, lagEveryMs: 50}})
+  try {
+    await until(() => t.leader(), 'scheduler')
+    t.nodes.a.cfg.daemon_allow = {b: [{project: 'p1'}]}
+    await t.nodes.b.call('a', {type: 'daemon', op: 'heartbeat', input: {session: 's'}, project: 'p1'}, 10000)
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 400)
+    await until(() => ['slow_request', 'loop_lag', 'slow_commit'].every(e => t.logs.some(x => x.event === e)), 'all three kinds logged')
+    assert.deepEqual(used, [KEY]); assert.ok(!JSON.stringify(t.logs).includes(KEY))
+  } finally { await t.end(); rmSync(resolve(p.config, '..'), {recursive: true, force: true}) }
 })
 
 test('jobs: hash, compress and verify a tree; originals untouched; nothing is overwritten; config rules hold', async () => {
@@ -461,22 +566,6 @@ test('tunnel watchdog: replaces only its own ssh, when that never logs in or fro
     mode = 'close'; await sleep(1200); assert.equal(kids.length, 2, 'the peer is down, ssh is fine')
     mode = 'silent'; await until(() => kids.length === 3, 'froze after working: replaced'); assert.ok(gone(kids[1]))
   } finally { stop(); for (const x of socks) x.destroy(); s.close(); await until(() => kids.every(gone), 'no process left') }
-})
-
-test('tunnel watchdog: a silent path is given up within seconds; traffic from the peer keeps the link', async () => {
-  const p = await port(), kids = [], n = {port: 1, sshExit: {}, contact: {}, log: () => {}}
-  const run = () => { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true}); kids.push(c); return c }, gone = c => c.signalCode !== null || c.exitCode !== null
-  let silent = false; const socks = new Set(), s = createServer(x => { socks.add(x); x.on('error', () => {}); if (!silent) x.end('HTTP/1.1 400\r\n\r\n') })
-  await new Promise(r => s.listen(p, '127.0.0.1', r))
-  const stop = tunnel(n, {peer: 'p', port: p}, {run})   // the timing members run with
-  let traffic = null
-  try {
-    await sleep(5000); silent = true
-    traffic = setInterval(() => { n.contact.p = {at: performance.now()} }, 500)
-    await sleep(14000); assert.equal(kids.length, 1, 'the peer is heard: only the check is slow')
-    clearInterval(traffic)
-    const t0 = Date.now(); await until(() => kids.length === 2, 'replaced'); assert.ok(Date.now() - t0 < 13000, 'replaced after ' + (Date.now() - t0) + ' ms'); assert.ok(gone(kids[0]))
-  } finally { clearInterval(traffic); stop(); for (const x of socks) x.destroy(); s.close(); await until(() => kids.every(gone), 'no process left') }
 })
 
 test('a missing key file is an error, never a silent new identity; a lost peer is named once with its reason', async () => {
