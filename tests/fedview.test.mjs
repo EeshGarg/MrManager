@@ -42,14 +42,14 @@ test('board: one row per member and link; what this member cannot know is unknow
   assert.equal(alone['member b']['running work'], 'unknown'); assert.equal(alone['member b']['waiting messages'], 'unknown')
 })
 
-// a schedules. b and c are linked to a only; c is a voter or a learner, and may be a version that records no more than the last one did.
-for (const learner of [false, true]) for (const how of ['live, behind the scheduler', 'stopped', 'cut off']) test(`board with running members: only direct contact is "up"; a ${learner ? 'learner' : 'voter'} that is ${how}`, async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'mr-fedboard-')), ids = ['a', 'b', 'c'], voters = learner ? ['a', 'b'] : ids, keys = {}, ports = {}, nodes = {}; let shift = 0
+// a schedules. b and c are linked to a only (and to each other in the last two cases); c is a voter or a learner, and may be a version that records no more than the last one did.
+for (const learner of [false, true]) for (const how of ['live, behind the scheduler', 'stopped', 'cut off', 'linked, but not reaching the scheduler', ...learner ? ['linked, and restarted without a scheduler'] : []]) test(`board with running members: only direct contact is "up"; a ${learner ? 'learner' : 'voter'} that is ${how}`, async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedboard-')), ids = ['a', 'b', 'c'], voters = learner ? ['a', 'b'] : ids, keys = {}, ports = {}, nodes = {}, linked = how.startsWith('linked'); let shift = 0
   for (const i of ids) { keys[i] = makeIdentity(); ports[i] = await port() }
   const make = async i => { nodes[i] = await new FedNode({priv: keys[i].priv, dir: join(dir, i), cfg: {id: i, cluster: 'test', voters, congress: 'a', port: ports[i], preferred: i === 'a', limits: {max_jobs: 1, kinds: []},
-    peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: [i, x].includes('a') ? 'http://127.0.0.1:' + ports[x] : undefined}]))},
+    peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: linked || [i, x].includes('a') ? 'http://127.0.0.1:' + ports[x] : undefined}]))},
   opts: {timing: {heartbeat: 100, electionMin: 1500, electionSpread: 500, standbyDelay: 3000, proposeTimeout: 4000}, pollMs: 60, minuteMs: 300, lostMs: 2000, rpcTimeout: 1000, logical: 8, load: 0, free: () => 64000, memTotal: 64000, log: () => {}, now: () => Date.now() + (i === 'b' ? shift : 0)}}).start()
-    if (i === 'c') { const real = nodes.c.propose.bind(nodes.c); nodes.c.propose = x => real(x.op === 'node' ? {...x, info: {version: 'old', receipts: 1}} : x) } }
+    if (i === 'c' && !linked) { const real = nodes.c.propose.bind(nodes.c); nodes.c.propose = x => real(x.op === 'node' ? {...x, info: {version: 'old', receipts: 1}} : x) } }
   const row = async (i, of) => { const own = m => nodes[i].dispatch(i, m), s = await own({type: 'status'}); return boardRows({s, records: await own({type: 'records', kind: 'directive'}), tasks: await own({type: 'tasks'})}).find(r => r.who === 'member ' + of) }
   const heard = async () => Date.parse((await row('b', 'c'))['last contact'].match(/^last heard after (.*), by the scheduler$/)?.[1])
   try {
@@ -61,6 +61,16 @@ for (const learner of [false, true]) for (const how of ['live, behind the schedu
       assert.match((await row('b', 'c')).status, /^no direct link, /)
       const first = await heard(); await until(async () => (await heard()) >= first + 1000, 'live: the time moves on'); assert.ok(await heard() <= Date.now())
       shift = -7200000; await until(async () => Math.abs(await heard() - Date.now() - shift) < 5000, 'the clock of b was set back'); shift = 0; await until(async () => Math.abs(await heard() - Date.now()) < 5000, 'and forth')
+    } else if (linked) {
+      const known = r => r.status.startsWith('up') && r.since !== 'unknown' && r.version !== 'unknown', unknown = r => r.status.startsWith('up') && r.since === 'unknown' && r.version === 'unknown'
+      await until(async () => known(await row('b', 'c')) && known(await row('a', 'c')), 'start and version from a recent report')
+      if (how.includes('restarted')) {
+        await nodes.a.stop(); await until(() => !nodes.b.raft.leader, 'no scheduler'); await nodes.c.stop(); await make('c')
+        await until(() => nodes.c.contact.b, 'c is back and linked to b'); assert.ok(unknown(await row('b', 'c')), JSON.stringify(await row('b', 'c')))
+      } else {
+        delete nodes.a.cfg.peers.c.url; delete nodes.c.cfg.peers.a.url
+        await until(async () => unknown(await row('b', 'c')), 'its reports have stopped: what it runs now is not known', 10000); assert.equal(nodes.b.raft.leader, 'a')
+      }
     } else {
       const url = nodes.a.cfg.peers.c.url
       if (how === 'stopped') await nodes.c.stop(); else { delete nodes.a.cfg.peers.c.url; delete nodes.c.cfg.peers.a.url }

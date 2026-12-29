@@ -72,11 +72,13 @@ also when ssh is still running but the link no longer works. `status` gives the 
 **Seeing what is going on:** `mr fed board` prints a table with one row per member and per link of this machine: status, since when, version, last contact,
 waiting messages and running work. `mr fed board --watch` looks every 5 s and prints a row again only when it changed, with the time. For a member, "since" is
 its start while it is up and its last contact when it is not. What this machine cannot know, for example while it has no scheduler, is shown as `unknown`.
-It does not list links between two other machines. Times are what this machine's clock showed at that moment.
+It does not list links between two other machines. Times are what this machine's clock showed at that moment: when that
+clock was ahead and is set back, a time noted before stays in the future until the next contact or report.
 `up` means that this machine itself was in contact with the member within the last 15 s. A member without a link here is `no direct link` while this machine hears
 the scheduler (it may be up or off), otherwise `no contact`. `last heard after <time>, by the scheduler` is what the ledger proves: the scheduler received a report of that member
 after that time. A member that is up reports every minute, so there the time moves on and `--watch` prints that row about once a minute; when it stands still, the
-member is off or cut off. `holds ...` under running work names tasks still assigned to a member that is not in contact.
+member is off or cut off, or this machine's own reports do not reach the scheduler. Version and start of a member come from its last report. For a member that is `up` they are `unknown`
+while this machine has no scheduler, or when no report of that member is known from the last 3 minutes; for any other member the version is the last one reported. `holds ...` under running work names tasks still assigned to a member that is not in contact.
 
 `mr fed doctor` checks this member and names a fix for each problem: links, scheduler, trust, voter flags, how the member was started and whether it comes back by
 itself, disk, memory, clock difference (right to about a second), unread and unanswered messages. Run it on each machine: it sees settings and startup only where it
