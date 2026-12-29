@@ -40,7 +40,7 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
 
 - **Time:** 24/7, unless `schedule` sets a window (then with the 5 minute stop margin).
 - **Memory:** work starts while total use stays at or below 70% of RAM; priority 0-1 may go to 90%. A running job stops above 90% or below 2 GiB free.
-- **CPU:** every logical CPU except one (kept for consensus), minus what other programs use at that moment. `mr fed limits --max-threads N` sets a lower
+- **CPU:** at most 90% of the logical CPUs, counting what other programs use when a job starts, so the machine stays usable. `mr fed limits --max-threads N` sets a lower
   ceiling. Windows splits more than 64 logical CPUs into processor groups and Node reports only one group; the member asks Windows for the real number.
 - `limits.max_jobs` (1), `limits.max_class`, and 25 GiB free on an output volume.
 

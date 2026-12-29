@@ -193,12 +193,12 @@ test('an owner command given during a scheduler change waits for the new schedul
   } finally { await t.end() }
 })
 
-test('capacity: all logical CPUs but one, minus other load; 70% memory preferred, 90% only for priority 0-1; 24/7 by default', async () => {
+test('capacity: at most 90% of the logical CPUs, counting other load; 70% memory preferred, 90% only for priority 0-1; 24/7 by default', async () => {
   let free = 32000
   const t = await team(['a'], {cfg: {schedule: undefined, limits: {max_jobs: 1, kinds: ['k']}}, opts: {free: () => free, memTotal: 64000, logical: 96, load: 0.25, runJob: async () => ({success: true, result: {}})}})
   try {
     const a = t.nodes.a; await until(() => a.raft.role === 'leader', 'scheduler')
-    assert.equal(a.capacity().cap, 95); assert.equal(a.capacity().cpus, 71); assert.equal(a.capacity().mem_mib, 12800)
+    assert.equal(a.capacity().cap, 86); assert.equal(a.capacity().cpus, 62); assert.equal(a.capacity().mem_mib, 12800)
     a.now = () => Date.parse('2026-12-29T03:00:00-05:00'); assert.equal(a.window().available, true)
     free = 16000   // 75% in use: above the preferred level, below the ceiling
     await submit(a, 'normal'); await sleep(300); assert.equal(a.raft.state.tasks.normal.state, 'queued')
