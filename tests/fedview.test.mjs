@@ -2,7 +2,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs'
 import {createServer as httpServer} from 'node:http'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
@@ -180,6 +180,8 @@ test('the commands against running members: real output, a wrong clock is found,
     assert.match(text, /OK +clock +b: same time/); assert.match(text, /PROBLEM +clock +late is (599|600|601) s ahead/); assert.match(text, /1 message for this machine not read/); assert.match(text, /Nothing was changed\.\s*$/)
     const list = await doctor({paths, cfg: {...cfg, roots: {}}, connect: () => { throw Error('damaged') }, version: '1', task: 'x'})
     assert.match(list[0].text, /key cannot be read/); assert.ok(list.filter(x => x.state === 'problem').every(x => x.fix)); assert.match(doctorText(list), /Fix: restore the key file/)
+    mkdirSync(paths.state, {recursive: true}); writeFileSync(join(paths.state, 'federation-pending.json'), JSON.stringify({release: 'fed-v1.0.0', pid: null}))
+    assert.match(await mr('doctor'), /PROBLEM +update +the update to fed-v1\.0\.0 was cut off\r?\n +Fix: here: mr fed start/)
     utimesSync(configFile(paths), new Date(Date.now() + 5000), new Date(Date.now() + 5000))
     assert.match(await mr('doctor'), /settings were changed after it started/)
   } finally {
