@@ -693,3 +693,13 @@ test('no text a peer chooses reaches a slow_request or loop_lag line', async () 
     for (const op of ['peer text', 'constructor']) assert.equal(await step(op), 'daemon_bridge unknown')
   } finally { await t.end() }
 })
+
+test('a voter that lost confirmed entries is listed in status', async () => {
+  const t = await team(['a'])
+  try {
+    const a = t.nodes.a
+    assert.deepEqual(a.status().alerts, [])
+    a.raft.alerts.set('b', {alert: 'follower_lost_entries', peer: 'b', match: 11, last: 0})
+    assert.deepEqual(a.status().alerts, [{alert: 'follower_lost_entries', peer: 'b', match: 11, last: 0}])
+  } finally { await t.end() }
+})

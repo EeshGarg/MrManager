@@ -107,6 +107,11 @@ Every line has `at`, `node` and `event`. Three events help tell a slow link from
 | `slow_commit` | A write to the member's database took over 500 ms. The member waits for it. | `op` (for example `append`, `persist`, `snapshot`), `ms`, `suppressed` | One line per operation a minute |
 | `loop_lag` | The member's process was more than 1 s late for a 500 ms timer: a blocking step, or a starved or suspended process. | `ms`, and when known `last_step`, `last_step_ms`, `last_step_ago_ms`: the last synchronous step before it | None: one line per late timer |
 
+`follower_lost_entries` (`level: error`; `peer`, `match`: the entries the scheduler had counted there, `last`: where its log ends now) means a
+member lost entries it had confirmed, for example because its ledger was deleted or restored from an older copy. Earlier commits relied on that
+confirmation, so check the ledger. It is logged each time a loss is seen, and `mr fed status` on the scheduler lists it under `alerts` until that
+member process restarts.
+
 `suppressed` counts the lines left out since the previous one. Unanswered requests with no `loop_lag` on either side point at the path between the machines.
 
 ## Not implemented
