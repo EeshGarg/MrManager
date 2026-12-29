@@ -2,7 +2,7 @@
 
 Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.mjs` (ledger rules), `lib/fedraft.mjs` (consensus),
 `lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedreport.mjs` (hourly report),
-`lib/fedview.mjs` (board and doctor), `lib/fedsync.mjs` (installed commit, `mr fed sync`), `lib/fedcli.mjs` (`mr fed`).
+`lib/fedview.mjs` (board and doctor), `lib/fedsync.mjs` (installed commit, `mr fed sync`), `lib/fedsign.mjs` (release signers), `lib/fedcli.mjs` (`mr fed`).
 
 ## How it works
 
@@ -100,10 +100,10 @@ code. Without git the commit is `null` (unknown), and so is the commit of a memb
 with the newest release. It downloads the branch and its `fed-v*` tags but changes no file; `blocked` lists what stands in the way. With `--apply` it
 fast-forwards the checkout, installs the release and starts the member; how the member starts at login or boot stays as it is.
 
-- A release is a commit on the shared branch with an annotated tag `fed-vX.Y.Z` on the remote whose message ends with a `Signed-off-by:` line. The highest version counts.
-  The sign-off is a statement, not a cryptographic signature: whoever may push tags to the remote can make a release. A checkout refuses a moved tag
-  only if it had already fetched the tag at its old place. One that never saw the old tag, such as a fresh clone, accepts the moved one without notice.
-- Refused: a running member whose commit is unknown, a checkout with local changes (untracked files count, and in the installed parts also ignored files and
+- A release is a commit on the shared branch with a tag `fed-vX.Y.Z` on the remote that is signed with an SSH key this machine's owner allowed (see "Signed releases").
+  The highest version counts. A tag with another signature, or with only a `Signed-off-by:` line, is listed under `ignored` and never installed.
+  While no signer is allowed, `sync` installs nothing (`E_NO_SIGNER`).
+- Refused: no allowed signer, a running member whose commit is unknown, a checkout with local changes (untracked files count, and in the installed parts also ignored files and
   files marked skip-worktree or assume-unchanged) or on another branch, a change that is not a fast-forward of the checkout or of the running commit, commits without a
   release tag, work running on this machine, a cluster without quorum, and, with three or more voters, a voter whose restart would leave the others without a majority.
 - Voters are counted as this machine sees them: only those linked to it directly. Members share no list of the links between other machines. So `sync` can refuse although
@@ -114,6 +114,20 @@ fast-forwards the checkout, installs the release and starts the member; how the 
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
   checkout are put back and the command ends with `E_ROLLED_BACK`. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
 - Run it as the account that runs the member. The first version with `sync` must be installed the old way. Nothing runs `sync` or makes a release by itself.
+
+**Signed releases:** each machine has its own list of keys that may sign a release, in `federation-signers` in its configuration folder. Only its owner changes it, on that machine:
+
+    mr fed signer add <name> <public SSH key>        # the one line in the .pub file: ed25519 or ecdsa, also of a security key
+    mr fed signer list                               # names and fingerprints; compare with ssh-keygen -lf <key>.pub on the machine that signs
+    mr fed signer remove <name>                      # from now on nothing this key signed is installed here
+
+- The list never comes from the repository, from git's own settings or from another member: a push, a changed git setting or another member's owner cannot add a signer here.
+  Get the public key from its owner directly and compare the fingerprint; do not take it from a message or a file in the repository. A change applies at once, without a restart.
+- Git checks the signature with `ssh-keygen` (Git 2.34 or later). The name inside the signed tag must be the name of the tag, so an old signed tag cannot return under a higher number.
+  Because the signature covers the commit, a moved or replaced tag counts only if an allowed key signed that one too.
+- To sign, once: `ssh-keygen -t ed25519 -f <private key file>` with a passphrase, on the machine that makes releases. The private key stays there. For each release:
+  `git -c gpg.format=ssh -c user.signingKey=<private key file> tag -s fed-vX.Y.Z <commit>`. End the message with a `Signed-off-by:` line while a member still runs 0.19.0, which looks for that line and not for the signature.
+- What it does not do: whoever holds an allowed key can still release bad code, and whoever controls the remote can hide a new release. `mr fed install` checks no signature: it installs the folder it is run from.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for

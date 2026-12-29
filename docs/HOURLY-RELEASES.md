@@ -24,7 +24,8 @@ hour, installed on all member machines. This page says how. It is a working agre
 1. Merge the ready branches into one release branch and keep both sides' intent in a conflict. Leave out what is not ready and say so in the release message.
 2. Set the version in `lib/paths.mjs`, `package.json` and `test.mjs`, and date the heading in `CHANGELOG.md`.
 3. Run the full suite (`npm test`). A failure stops the release until it is explained and fixed.
-4. After review, fast-forward the shared branch and push an annotated tag `fed-vX.Y.Z` whose message ends with a `Signed-off-by:` line.
+4. After review, fast-forward the shared branch and push a tag `fed-vX.Y.Z` signed with a key that
+   every member machine allows ("Signed releases" in [FEDERATION.md](FEDERATION.md)). While a member still runs 0.19.0, end its message with a `Signed-off-by:` line too.
 
 ## Installing it
 
@@ -48,6 +49,6 @@ Keep the previous version ready on every machine until the new one runs on all o
   `node mr.mjs fed install --keep-autostart` there. Configuration, key, limits and ledger stay. For a version before 0.19.0 the option does not exist: use
   `mr fed install`, and on a machine with a boot task check afterwards that the task is still there.
 - Do not run `sync --apply` afterwards: it would install the same release again, because it always takes the highest tag. Revert the fault on the shared
-  branch and release it under a higher version. Never move or reuse a tag: only a checkout that already
-  fetched the old tag refuses the moved one; any other, such as a fresh clone, installs it without notice.
+  branch and release it under a higher version. Never move or reuse a tag: a checkout that already
+  fetched the old tag refuses the moved one, and any other, such as a fresh clone, accepts it if it is signed, without notice.
 - Tell the other machines (`mr fed tell all --text ...`) what was rolled back and why.

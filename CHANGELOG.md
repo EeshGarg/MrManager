@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- Security (federation): `mr fed sync` installs only a release whose tag is signed with an SSH key that the owner of this machine allowed (`mr fed signer add|list|remove`). A `Signed-off-by:` line is no longer enough, and with no signer allowed nothing is installed (`E_NO_SIGNER`). The list is kept in this member's own configuration. Tests in `tests/fedsync.test.mjs`.
+
 ## 0.19.0 - 2026-12-29
 - Fix (federation, stalled and slow links): one unanswered request no longer blocks the heartbeats and entries behind it, so the scheduler keeps its role through a lost or slow request; a failed election is retried in seconds. A follower on a link slower than the heartbeat now gets the snapshot it needs, and a snapshot is never sent where installing it would drop entries that follower has confirmed. Tests in `tests/fedraft.test.mjs` and `tests/fednode.test.mjs`.
 - Fix (federation, responsiveness): requests to the governing daemon no longer block the member while a credential is read, and registration runs in a worker thread. Overlapping unlocks of one secret share one command (nothing is cached), and a project root has one registration at a time.
