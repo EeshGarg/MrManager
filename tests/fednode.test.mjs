@@ -1,14 +1,14 @@
 // Federation members over real signed HTTP, including separate OS processes that are killed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync} from 'node:fs'
 import {createServer} from 'node:net'
 import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, daemonBridge, tunnel, tunnelArgs} from '../lib/fedcli.mjs'
+import {congressGuard, daemonBridge, swapDir, tunnel, tunnelArgs} from '../lib/fedcli.mjs'
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
@@ -365,4 +365,15 @@ test('a missing key file is an error, never a silent new identity; a lost peer i
     const {a} = t.nodes; await until(() => t.logs.some(l => l.event === 'peer_down' && l.node === 'a' && l.peer === 'b'), 'logged'); await sleep(800)
     assert.equal(t.logs.filter(l => l.event === 'peer_down' && l.node === 'a').length, 1); const d = a.status().peers.b; assert.equal(d.connected, false); assert.equal(d.down.state, 'down'); assert.ok(d.down.reason)
   } finally { await t.end(); rmSync(root, {recursive: true, force: true}) }
+})
+
+test('an update waits for a folder in use; if it stays in use the old version remains in place', {skip: process.platform !== 'win32'}, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'mr-fedswap-')), dest = join(d, 'app'), next = dest + '.next', put = (x, v) => { mkdirSync(x); writeFileSync(join(x, 'v'), v) }, now = () => readFileSync(join(dest, 'v'), 'utf8')
+  let fd = null
+  try {
+    put(dest, 'old'); put(next, 'new'); fd = openSync(join(dest, 'v'), 'r')
+    await assert.rejects(swapDir(dest, next, {tries: 3, pause: 20})); assert.equal(now(), 'old')
+    const go = swapDir(dest, next, {tries: 100, pause: 20}); await sleep(200); closeSync(fd); fd = null; await go; assert.equal(now(), 'new'); assert.equal(readFileSync(join(dest + '.previous', 'v'), 'utf8'), 'old')
+    put(next, 'newer'); fd = openSync(join(next, 'v'), 'r'); await assert.rejects(swapDir(dest, next, {tries: 3, pause: 20})); assert.equal(now(), 'new', 'put back')
+  } finally { if (fd !== null) closeSync(fd); rmSync(d, {recursive: true, force: true, maxRetries: 5}) }
 })
