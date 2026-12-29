@@ -2,7 +2,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync, utimesSync} from 'node:fs'
-import {createServer} from 'node:net'
+import {connect, createServer} from 'node:net'
 import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
@@ -164,6 +164,96 @@ test('separate processes: killing the scheduler process fails over; the survivor
     run(s)
     await until(async () => { const l = await own(s, {type: 'tasks'}); return l.length === 4 && l.every(x => x.state === 'done') }, 'restarted member catches up', 60000)
   } finally { await Promise.all(Object.values(procs).map(p => p.exitCode !== null || p.signalCode !== null ? null : new Promise(r => { p.once('exit', r); p.kill('SIGKILL') }))); await sleep(100); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
+})
+
+// Production timing, real processes. The third member is gone, so the leader has no spare vote, and every request between the two survivors goes
+// through a relay that can lose one, make all of them slow, or stall the whole path as a stuck SSH connection does (nothing moves, nothing closes).
+async function survivors(run) {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedslow-')), ids = ['g', 'p', 'w'], keys = {}, ports = {}, via = {}, procs = {}, relays = [], sockets = new Set()
+  const link = {delay: 0, hang: null, hung: 0, stalled: false}
+  for (const i of ids) { keys[i] = makeIdentity(); ports[i] = await port() }
+  for (const from of ids) for (const to of ids.filter(x => x !== from)) {
+    const relay = createServer(s => {
+      sockets.add(s); s.on('error', () => {}); s.on('close', () => sockets.delete(s))
+      if (link.hang === from + to) { link.hang = null; link.hung++; return }   // accepted, never forwarded, never answered
+      const go = () => {
+        if (s.destroyed) return
+        if (link.stalled) return setTimeout(go, 100)
+        const u = connect(ports[to], '127.0.0.1'); u.on('error', () => s.destroy()); s.on('close', () => u.destroy()); s.pipe(u).pipe(s)
+      }
+      setTimeout(go, link.delay)
+    })
+    await new Promise(r => relay.listen(0, '127.0.0.1', r)); relays.push(relay); via[from + to] = relay.address().port
+  }
+  const conf = i => ({id: i, cluster: 'slow', voters: ids, congress: 'g', port: ports[i], schedule: {always: true}, limits: {max_jobs: 1, max_threads: 1, max_class: 'L1', kinds: []},
+    peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: 'http://127.0.0.1:' + via[i + x]}]))})
+  const own = (i, message) => signedCall({priv: keys[i].priv, from: i, to: i, peerKey: keys[i].pub, url: 'http://127.0.0.1:' + ports[i], gen: genesis(conf(i)), message, timeout: 25000})
+  try {
+    for (const i of ids) {
+      const env = {...process.env, MR_ROOT: join(root, i), MR_SECRET_BACKEND: 'file'}, p = resolvePaths(env)
+      mkdirSync(p.config, {recursive: true}); writeFileSync(join(p.config, 'federation.json'), JSON.stringify(conf(i))); writeSecret(p, 'federation-key', keys[i].priv, {env})
+      procs[i] = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', 'run'], {env, stdio: 'ignore', windowsHide: true})
+    }
+    const first = await until(async () => (await own('g', {type: 'status'})).scheduler, 'elected', 60000)
+    const dead = new Promise(r => procs[first].once('exit', r)); procs[first].kill('SIGKILL'); await dead
+    const live = ids.filter(x => x !== first), seen = () => Promise.all(live.map(i => own(i, {type: 'status'})))
+    const leader = await until(async () => { const [a, b] = await seen(); return a.scheduler === b.scheduler && live.includes(a.scheduler) && a.scheduler }, 'failover', 90000)
+    await sleep(2000)
+    await run({link, own, live, seen, leader, follower: live.find(x => x !== leader), term: (await own(leader, {type: 'status'})).term})
+  } finally {
+    await Promise.all(Object.values(procs).map(p => p.exitCode !== null || p.signalCode !== null ? null : new Promise(r => { p.once('exit', r); p.kill('SIGKILL') })))
+    for (const s of sockets) s.destroy(); for (const r of relays) r.close()
+    await sleep(100); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100})
+  }
+}
+
+test('separate processes: two voters of three keep their scheduler through one hung request and through slow requests', () => survivors(async ({link, own, live, leader, follower, term}) => {
+  const holds = async (ms, what) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(200)) for (const i of live) {
+      const s = await own(i, {type: 'status'})
+      assert.deepEqual([s.scheduler, s.term], [leader, term], what + ': seen by ' + (i === leader ? 'the leader' : 'the follower') + ' after ' + Math.round(ms - (end - Date.now())) + ' ms')
+    }
+  }
+  link.hang = leader + follower
+  await holds(10000, 'one hung request'); assert.equal(link.hung, 1, 'a request was really lost')
+  link.delay = 3500
+  await holds(20000, 'every request takes 3.5 s')
+  assert.equal((await own(leader, {type: 'propose', cmd: {op: 'submit', task: {id: 'slow', kind: 'k', cls: 'L1', params: {}}}})).ok, true, 'a write still commits')
+}))
+
+test('separate processes: an 18 s stall of the path takes the scheduler away without ever giving two, and it is back seconds after the path', () => survivors(async ({link, own, seen, leader, term}) => {
+  const byTerm = new Map(), note = list => { for (const s of list) if (s.role === 'leader') { assert.equal(byTerm.get(s.term) ?? s.id, s.id, 'two leaders in term ' + s.term); byTerm.set(s.term, s.id) } }
+  link.stalled = true
+  const t0 = Date.now()
+  while (Date.now() - t0 < 18000) {
+    const list = await seen(); note(list)
+    if (Date.now() - t0 > 9000) for (const s of list) assert.notEqual(s.role, 'leader', s.id + ' leads without a majority, ' + (Date.now() - t0) + ' ms into the stall')
+    await sleep(200)
+  }
+  link.stalled = false
+  const t1 = Date.now()
+  const after = await until(async () => { const list = await seen(); note(list); return list[0].scheduler && list[0].scheduler === list[1].scheduler && list }, 'a scheduler again', 30000)
+  assert.ok(Date.now() - t1 < 8000, 'back ' + (Date.now() - t1) + ' ms after the path')
+  assert.ok(after[0].term > term, 'by a new election')
+  assert.equal((await own(after[0].scheduler, {type: 'propose', cmd: {op: 'submit', task: {id: 'after', kind: 'k', cls: 'L1', params: {}}}})).ok, true)
+}))
+
+test('a slow peer gives one log line per peer and direction, and a blocked event loop is recorded', async () => {
+  const t = await team(['a', 'b'], {opts: {slowMs: 200, lagMs: 300, lagEveryMs: 50}})
+  try {
+    await until(() => t.leader(), 'scheduler')
+    const l = t.leader(), f = Object.values(t.nodes).find(n => n !== l), keep = f.dispatch.bind(f)
+    f.dispatch = async (from, m, ts) => { if (m.type === 'raft') await sleep(300); return keep(from, m, ts) }
+    await sleep(1500)
+    const out = t.logs.filter(x => x.event === 'slow_request' && x.node === l.cfg.id && x.way === 'out' && x.type === 'append')
+    assert.equal(out.length, 1, 'one line, not one per request'); assert.equal(out[0].peer, f.cfg.id); assert.ok(out[0].ms > 200)
+    f.dispatch = keep
+    const sent = l.call(f.cfg.id, {type: 'ping'})
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600)
+    await sent
+    await until(() => t.logs.some(x => x.event === 'slow_request' && x.node === f.cfg.id && x.way === 'in' && x.peer === l.cfg.id), 'the old request is noted on arrival')
+    await until(() => t.logs.some(x => x.event === 'loop_lag' && x.ms > 300), 'lag noted')
+  } finally { await t.end() }
 })
 
 test('jobs: hash, compress and verify a tree; originals untouched; nothing is overwritten; config rules hold', async () => {
@@ -371,6 +461,22 @@ test('tunnel watchdog: replaces only its own ssh, when that never logs in or fro
     mode = 'close'; await sleep(1200); assert.equal(kids.length, 2, 'the peer is down, ssh is fine')
     mode = 'silent'; await until(() => kids.length === 3, 'froze after working: replaced'); assert.ok(gone(kids[1]))
   } finally { stop(); for (const x of socks) x.destroy(); s.close(); await until(() => kids.every(gone), 'no process left') }
+})
+
+test('tunnel watchdog: a silent path is given up within seconds; traffic from the peer keeps the link', async () => {
+  const p = await port(), kids = [], n = {port: 1, sshExit: {}, contact: {}, log: () => {}}
+  const run = () => { const c = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true}); kids.push(c); return c }, gone = c => c.signalCode !== null || c.exitCode !== null
+  let silent = false; const socks = new Set(), s = createServer(x => { socks.add(x); x.on('error', () => {}); if (!silent) x.end('HTTP/1.1 400\r\n\r\n') })
+  await new Promise(r => s.listen(p, '127.0.0.1', r))
+  const stop = tunnel(n, {peer: 'p', port: p}, {run})   // the timing members run with
+  let traffic = null
+  try {
+    await sleep(5000); silent = true
+    traffic = setInterval(() => { n.contact.p = {at: performance.now()} }, 500)
+    await sleep(14000); assert.equal(kids.length, 1, 'the peer is heard: only the check is slow')
+    clearInterval(traffic)
+    const t0 = Date.now(); await until(() => kids.length === 2, 'replaced'); assert.ok(Date.now() - t0 < 13000, 'replaced after ' + (Date.now() - t0) + ' ms'); assert.ok(gone(kids[0]))
+  } finally { clearInterval(traffic); stop(); for (const x of socks) x.destroy(); s.close(); await until(() => kids.every(gone), 'no process left') }
 })
 
 test('a missing key file is an error, never a silent new identity; a lost peer is named once with its reason', async () => {

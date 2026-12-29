@@ -21,9 +21,11 @@ function cluster(ids, {timing = {}, voters = ids, lossy = 0, seed = 1} = {}) {
     nodes[id] = new Raft({id, voters, store, timing: {...T, ...timing}, send: async (to, m) => {
       const wire = JSON.parse(JSON.stringify(m))
       await sleep(rnd() * 5)
+      await net.hold?.(id, to, wire)
       if (!link(id, to) || !nodes[to] || rnd() < net.loss) throw Error('down')
       const r = JSON.parse(JSON.stringify(nodes[to].receive(id, wire)))
       if (rnd() < net.loss) { if (rnd() < 0.5) try { nodes[to]?.receive(id, wire) } catch {} throw Error('reply lost') }   // delivered (maybe twice) but unanswered
+      await net.late?.(id, to, wire)
       return r
     }})
     nodes[id].start(); return nodes[id]
@@ -180,4 +182,104 @@ test('ledger rules: classification, fencing, expiry, retries, dedupe key, late r
   assert.equal(go({op: 'record', record: {type: 'directive', key: 'd', cls: 'L1', body: 1, rev: 0}}).rev, 1)
   assert.equal(go({op: 'record', record: {type: 'directive', key: 'd', cls: 'L1', body: 2, rev: 0}}).code, 'E_CONFLICT')
   assert.equal(go({op: 'constructor'}).code, 'E_UNSUPPORTED')
+})
+
+// The third voter is gone, so the leader has no spare vote.
+async function pair(timing) {
+  const c = cluster(['a', 'b', 'c'], {timing})
+  await until(() => c.leader(), 'first leader')
+  c.kill(['a', 'b', 'c'].find(x => x !== c.leader().id))
+  const l = await until(() => c.leader(), 'leader'), f = Object.values(c.nodes).find(n => n !== l)
+  await c.propose(task('p0')); await until(() => f.applied === l.applied, 'in step')
+  return {c, l, f}
+}
+
+test('one unanswered request holds up neither heartbeats nor writes: the next appends go beside it, as ordinary appends', async () => {
+  const {c, l, f} = await pair()
+  try {
+    const term = l.term, beside = []
+    let lost = null
+    c.net.hold = (from, to, m) => {
+      if (from !== l.id || to !== f.id) return
+      if (!lost) { lost = m; return sleep(T.electionMin * 8).then(() => { throw Error('timed out') }) }
+      beside.push(m)
+    }
+    await until(() => lost, 'a request is lost')
+    const t0 = Date.now()
+    await l.propose(task('p1'))
+    assert.ok(Date.now() - t0 < T.electionMin, 'the write did not wait for the lost request: ' + (Date.now() - t0) + ' ms')
+    for (let i = 0; i < 60; i++) { assert.deepEqual([l.role, l.term, f.leader], ['leader', term, l.id], 'after ' + i * 20 + ' ms'); await sleep(20) }
+    assert.deepEqual(Object.keys(beside[0]), ['type', 'term', 'prevIdx', 'prevTerm', 'entries', 'commit'], 'nothing an older member does not know')
+    assert.ok(beside.every(m => m.type === 'append'))
+  } finally { c.end() }
+})
+
+test('a snapshot that is still on the way is not sent a second time beside itself', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {compactAt: 5}})
+  try {
+    const l = await until(() => c.leader(), 'leader'), away = ['a', 'b', 'c'].find(x => x !== l.id)
+    c.kill(away)
+    for (let i = 0; i < 12; i++) await c.propose(task('t' + i))
+    let release; const held = new Promise(r => { release = r }), sent = []
+    c.net.hold = (from, to, m) => { if (to !== away) return; sent.push(m.type); if (m.type === 'snapshot') return held }
+    const back = c.boot(away)
+    await until(() => sent.includes('snapshot'), 'snapshot sent')
+    await sleep(T.heartbeat * 6)
+    assert.equal(sent.filter(x => x === 'snapshot').length, 1); assert.ok(sent.filter(x => x === 'append').length > 2)
+    release()
+    await until(() => back.applied === c.leader().applied, 'caught up')
+    assert.deepEqual(back.state, c.leader().state)
+  } finally { c.end() }
+})
+
+test('a peer that answers later than the quorum window does not keep a leader in office, however many answers are still on the way', async () => {
+  const {c, l} = await pair()
+  try {
+    c.net.late = from => from === l.id ? sleep(T.electionMin * 3) : null
+    const t0 = Date.now()
+    await until(() => l.role !== 'leader', 'steps down', 5000)
+    assert.ok(Date.now() - t0 < T.electionMin * 2.5, 'stepped down after ' + (Date.now() - t0) + ' ms')
+    await sleep(T.electionMin * 3)   // the late answers arrive now
+    assert.notEqual(l.role, 'leader')
+  } finally { c.end() }
+})
+
+test('a leader whose own process stood still past the quorum window steps down at once', async () => {
+  const {c, l} = await pair()
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, T.electionMin * 2)
+    await sleep(T.heartbeat)
+    assert.notEqual(l.role, 'leader')
+  } finally { c.end() }
+})
+
+test('a failed election is retried soon, without raising the term', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {electionMin: 1500, electionSpread: 100}})
+  try {
+    await until(() => c.leader(), 'leader')
+    const term = c.leader().term
+    let asked = 0
+    c.net.hold = (from, to, m) => { if (m.type === 'prevote') asked++; throw Error('stalled') }
+    await sleep(5000)
+    assert.ok(asked > 40, 'pre-votes asked: ' + asked)   // one round in each election time would be about 18
+    assert.ok(Object.values(c.nodes).every(n => n.term === term && n.role === 'follower'))
+    c.net.hold = null
+    await until(() => c.leader(), 'leader again', 1000)
+  } finally { c.end() }
+})
+
+test('requests and answers delayed at random, some past the quorum window: never two leaders in one term, and replicas converge', async () => {
+  const c = cluster(['a', 'b', 'c'])
+  try {
+    let s = 7; const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648
+    const wait = () => rnd() < 0.15 ? sleep(rnd() * T.electionMin * 2) : null
+    c.net.hold = wait; c.net.late = wait
+    const leaders = new Map()
+    const look = setInterval(() => { for (const n of Object.values(c.nodes)) if (n.role === 'leader') { const x = leaders.get(n.term) ?? new Set(); x.add(n.id); leaders.set(n.term, x) } }, 5)
+    try { for (let i = 0; i < 20; i++) { await c.propose(task('d' + i), undefined, 60000); await sleep(100) } } finally { clearInterval(look) }
+    for (const [term, x] of leaders) assert.equal(x.size, 1, 'term ' + term + ': ' + [...x])
+    c.net.hold = c.net.late = null
+    await until(() => { const l = c.leader(); return l && Object.values(c.nodes).every(n => n.applied === l.applied) }, 'converged')
+    for (const n of Object.values(c.nodes)) assert.deepEqual(n.state, c.leader().state)
+  } finally { c.end() }
 })
