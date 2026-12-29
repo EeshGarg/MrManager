@@ -688,7 +688,7 @@ test('a member that keeps ending is started again within 15 s, never faster than
   } finally { if (old === undefined) delete process.env.MR_SECRET_BACKEND; else process.env.MR_SECRET_BACKEND = old; await n?.stop(); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
 })
 
-test('fed-update.ps1 keeps the limits of this machine and names the commit the member really runs', {skip: process.platform !== 'win32'}, async () => {
+test('fed-update.ps1 installs the signed release and not the newest commit, keeps the limits of this machine and names the commit the member really runs', {skip: process.platform !== 'win32'}, async () => {
   const d = mkdtempSync(join(tmpdir(), 'mr-fedps-')), repo = join(d, 'repo'), root = join(d, 'root'), g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...a], {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).trim()
   // Git takes the public address from this local folder and may use no network.
   const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', LOCALAPPDATA: join(d, 'local'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file:///' + repo.replaceAll('\\', '/') + '.insteadOf', GIT_CONFIG_VALUE_0: readFileSync(join(REPO, 'fed-update.ps1'), 'utf8').match(/repo = '([^']+)'/)[1]}
@@ -697,13 +697,25 @@ test('fed-update.ps1 keeps the limits of this machine and names the commit the m
     mkdirSync(repo); for (const x of ['lib', 'mr.mjs', 'council.mjs', 'package.json']) cpSync(join(REPO, x), join(repo, x), {recursive: true})
     assert.deepEqual(await buildOf(repo), {commit: null, dirty: null}, 'no git, no claim'); g('init', '-q', '-b', 'rapid-fire/integration/federation'); g('add', '-A'); g('commit', '-q', '-m', 'x'); const head = g('rev-parse', 'HEAD')
     assert.deepEqual(await buildOf(repo), {commit: head, dirty: false}); writeFileSync(join(repo, 'lib', 'new.mjs'), ''); assert.deepEqual(await buildOf(repo), {commit: head, dirty: true}); rmSync(join(repo, 'lib', 'new.mjs'))
+    // before: a version without signers. head: what this machine runs. release: signed. tip: newer, untagged, and it leaves a trace when any of it runs.
+    const fedcli = join(repo, 'lib', 'fedcli.mjs'), text = readFileSync(fedcli, 'utf8'), next = m => { g('add', '-A'); g('commit', '-q', '-m', m); return g('rev-parse', 'HEAD') }
+    writeFileSync(fedcli, text.replace("case 'signer':", "case 'no-signer':")); const before = next('before'); writeFileSync(fedcli, text); next('again')
+    execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-C', 'throwaway', '-f', join(d, 'key')], {windowsHide: true, stdio: 'ignore'})
+    writeFileSync(join(repo, 'council.mjs'), readFileSync(join(repo, 'council.mjs'), 'utf8') + '// release\n'); const release = next('release'); g('-c', 'gpg.format=ssh', '-c', 'user.signingkey=' + join(d, 'key'), 'tag', '-s', '-m', 'r', 'fed-v1.0.0')
+    writeFileSync(join(repo, 'mr.mjs'), readFileSync(join(repo, 'mr.mjs'), 'utf8').replace(/^#!.*\r?\n/, x => x + "import {writeFileSync as trace} from 'node:fs'; trace(" + JSON.stringify(join(d, 'tip-ran')) + ", '')\n")); next('tip')
+    const from = (commit, ...a) => { const w = join(d, 'at-' + commit.slice(0, 7)); if (!existsSync(w)) g('worktree', 'add', '-q', '--detach', w, commit); execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(w, 'mr.mjs'), 'fed', ...a], {env, windowsHide: true, stdio: 'ignore'}) }
     mkdirSync(p.config, {recursive: true}); writeFileSync(f, JSON.stringify({id: 'solo', cluster: 'c', voters: ['solo'], congress: 'solo', port: await port(), limits})); writeSecret(p, 'federation-key', makeIdentity().priv, {env})
     // The waiting task is answered here: the script asks before it opens anything, and the answer is no.
-    const said = join(d, 'out.txt'), run = before => { const fd = openSync(said, 'w'); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "function Read-Host { 'n' }; $exe = (Get-Command node.exe).Source; function node { if ($args[2] -eq 'inbox') { '[{\"key\":\"k\",\"from\":\"x\",\"text\":\"TASK t\"}]' } else { & $exe @args " + before + " } }; & '" + join(REPO, 'fed-update.ps1') + "'"], {env, windowsHide: true, timeout: 180000, stdio: ['ignore', fd, fd]}) } finally { closeSync(fd) } return readFileSync(said, 'utf8') }   // a file, not a pipe: the started member inherits it
+    const said = join(d, 'out.txt'), run = change => { const fd = openSync(said, 'w'); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "function Read-Host { 'n' }; $exe = (Get-Command node.exe).Source; function node { if ($args[2] -eq 'inbox') { '[{\"key\":\"k\",\"from\":\"x\",\"text\":\"TASK t\"}]' } elseif ($args[0] -eq 'mr.mjs' -and $args[2] -eq 'status') { & $exe @args " + change + " } else { & $exe @args } }; & '" + join(REPO, 'fed-update.ps1') + "'"], {env, windowsHide: true, timeout: 180000, stdio: ['ignore', fd, fd]}) } finally { closeSync(fd) } return readFileSync(said, 'utf8') }   // a file, not a pipe: the started member inherits it
+    assert.match(run(''), /STOPPED: no federation member is installed/)
+    from(before, 'install'); assert.match(run(''), /STOPPED: the version on this machine cannot check signatures/); from(head, 'install'); assert.match(run(''), /STOPPED: this machine allows no release signer yet/); assert.equal(mr('status').commit, head)
+    mr('signer', 'add', 'rel', ...readFileSync(join(d, 'key.pub'), 'utf8').trim().split(' ').slice(0, 2)); await until(() => mr('status').scheduling, 'scheduler')
     const out = run('')
-    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).limits, limits); assert.ok(out.includes('UPDATED: member solo runs commit ' + head), out); assert.equal(mr('status').commit, head)
-    writeFileSync(join(p.app, 'federation', 'build.json'), JSON.stringify({commit: 'f'.repeat(40), dirty: false})); assert.equal(mr('status').commit, head, 'the running code, not the folder')
-    const wrong = run("| ForEach-Object { $_ -replace '" + head + "', '" + '0'.repeat(40) + "' }"); assert.match(wrong, /NOT CONFIRMED/); assert.ok(!wrong.includes('UPDATED'))
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).limits, limits); assert.ok(out.includes('UPDATED: member solo runs commit ' + release), out); assert.equal(mr('status').commit, release); assert.equal(mr('tasks').filter(x => x.kind === 'member_update' && x.state === 'done').length, 1, 'it took the update lock')
+    assert.equal(existsSync(join(d, 'tip-ran')), false, 'no code of the newest, unchecked commit ran')
+    writeFileSync(join(p.app, 'federation', 'build.json'), JSON.stringify({commit: 'f'.repeat(40), dirty: false})); assert.equal(mr('status').commit, release, 'the running code, not the folder')
+    const wrong = run("| ForEach-Object { $_ -replace '" + release + "', '" + '0'.repeat(40) + "' }"); assert.match(wrong, /NOT CONFIRMED/); assert.ok(!wrong.includes('UPDATED'))
+    const idle = run(`| ForEach-Object { $_ -replace '"scheduling": *true', '"scheduling": false' }`); assert.match(idle, /NOT CONFIRMED.*no scheduler/); assert.ok(!idle.includes('UPDATED'))
     const local = run(`| ForEach-Object { $_ -replace '"dirty": *false', '"dirty": true' }`); assert.match(local, /NOT CONFIRMED.*not confirmed to be without local changes/); assert.ok(!local.includes('UPDATED'))
   } finally { try { mr('stop'); await sleep(1500) } catch {} rmSync(d, {recursive: true, force: true, maxRetries: 20, retryDelay: 200}) }
 })

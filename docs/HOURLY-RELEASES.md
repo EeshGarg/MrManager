@@ -38,7 +38,17 @@ Update one machine at a time, in this order: machines that are not the scheduler
 3. `mr fed status` again on another machine: all voters connected, one scheduler. Only then start with the next machine. If this is not so, stop and repair it first.
 4. When all machines are done, report to the owner what shipped, what was left out, and which version each machine really runs: `commit` in `mr fed status` of that machine.
 
-A member older than 0.19.0 has no `sync`: install that first version with `fed-update.ps1`. It does not take the update lock, so do the checks by hand.
+`fed-update.ps1` does step 2 on a machine without a checkout.
+
+### The first signed release
+
+Versions up to 0.19.0 cannot check a signature, so their owner does it once by hand on each machine. Get the public key from its owner directly.
+
+1. Write one line `<name> namespaces="git" <public SSH key>` into a file outside the repository. In the checkout: `git fetch origin tag <tag>`, then
+   `git -c gpg.ssh.allowedSignersFile=<that file> verify-tag <tag>`. Go on only if it prints `Good "git" signature for <name>`.
+2. 0.19.0: `node mr.mjs fed sync` must name that tag and the commit `git rev-parse "<tag>^{commit}"` prints; then `node mr.mjs fed sync --apply`.
+   Older: `git worktree add --detach <folder> <tag>` and there `node mr.mjs fed install`. That takes no update lock and checks no quorum: do the checks above by hand.
+3. `node mr.mjs fed signer add <name> <public SSH key>`, and compare the fingerprint. From now on `sync` checks every release itself.
 
 ## Rolling back
 

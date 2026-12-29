@@ -84,9 +84,11 @@ while this machine has no scheduler, or when no report of that member is known f
 itself, disk, memory, clock difference (right to about a second), unread and unanswered messages. Run it on each machine: it sees settings and startup only where it
 runs. Startup is checked on Windows only, and as far as the account may read it. Both commands only read. The doctor sends each trusted peer a signed ping, as members do anyway.
 
-**Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
-`TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
-`mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit, without local changes.
+**Updating a member:** `fed-update.ps1` needs no checkout: it downloads the branch into its own folder, puts it at the commit this machine already runs and lets
+that code run `mr fed sync --apply` (below), with all its checks. Nothing of a newer commit runs before its signature is checked. Then it shows the newest message that
+starts with `TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
+`mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the commit of the release, without local changes, and
+reaches the scheduler. It stops when no member is installed or running, or when the installed version cannot check signatures.
 
 **A member that ends by itself** is started again after 2 s, then 4, 8 and at most 15 s while its runs stay shorter than a minute. A longer run starts again at
 2 s. Each restart is a `restarting` line in `federation.log` (`exit`, `ran_ms`, `short_runs`, `wait_ms`, `next`). During the wait `mr fed status` says when the next
@@ -110,7 +112,7 @@ fast-forwards the checkout, installs the release and starts the member; how the 
   the others would keep a majority (a voter linked only to the scheduler does not count here), and it can go ahead although the others are not linked to each other and will be without a
   scheduler during the restart. Before updating a voter, look at `quorum` in `mr fed status` on the other voters too.
 - One member updates at a time. The updating member holds one task of kind `member_update` in the ledger, with a 15 minute lease that ends by itself if the command is
-  interrupted. `mr fed install` and `fed-update.ps1` do not take this lock.
+  interrupted. `mr fed install` does not take this lock.
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
   checkout are put back and the command ends with `E_ROLLED_BACK`. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
 - Run it as the account that runs the member. The first version with `sync` must be installed the old way. Nothing runs `sync` or makes a release by itself.
