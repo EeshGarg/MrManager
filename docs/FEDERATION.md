@@ -9,7 +9,8 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
   counts only after a majority of voters stored it (Raft). The first claim in the log wins, so a task cannot be claimed twice.
 - **One scheduler.** The elected leader is the global scheduler. A member cut off from the majority cannot schedule or claim.
 - **Leases.** A claim carries a fence number and a 60 s lease, renewed every 20 s. The running machine measures its deadline from
-  before the claim was sent and aborts the job at that point, so it stops before anyone else can receive the task. An old fence is refused.
+  before the claim was sent and aborts the job 6 s earlier than that, so it has stopped before anyone else can receive the task.
+  A machine that is frozen or asleep cannot stop its own work in time; its old fence is refused when it wakes.
 - **Disconnection.** Work already leased continues until its lease deadline. `submit --local` work is pinned to its machine and needs
   no majority. Results wait in a durable outbox and are applied exactly once after reconnection.
 - **CONGRESS.** Exactly one voter hosts the council and legislature. It is part of the cluster definition; `mr daemon` refuses to run on

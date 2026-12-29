@@ -52,7 +52,7 @@ test('two members share work: every task runs exactly once, both directions are 
 
 test('a member cut off mid-task aborts before its lease can be reassigned; the task then runs once elsewhere', async () => {
   const spans = [], open = {}
-  const t = await team(['a', 'b', 'c'], {opts: {runJob: (x, o) => new Promise((ok, fail) => {
+  const t = await team(['a', 'b', 'c'], {opts: {ttl: 4000, runJob: (x, o) => new Promise((ok, fail) => {   // ten times the election time, as in production: a short stall of the machine must not use up the lease
     const s = {task: x.id, fence: x.fence, from: performance.now(), to: null}; spans.push(s)
     const timer = setTimeout(() => { s.to = performance.now(); ok({success: true, result: {}}) }, open.quick ? 50 : 60000)
     o.signal.addEventListener('abort', () => { clearTimeout(timer); s.to = performance.now(); fail(Object.assign(Error('aborted'), {code: 'E_ABORTED'})) })
@@ -60,7 +60,7 @@ test('a member cut off mid-task aborts before its lease can be reassigned; the t
   try {
     await until(() => t.leader(), 'scheduler'); await submit(t.leader(), 'job')
     const owner = await until(() => t.leader()?.raft.state.tasks.job.node, 'claimed'), n = t.nodes[owner]
-    await until(() => spans.length === 1, 'running'); await sleep(2500)
+    await until(() => spans.length === 1, 'running'); await sleep(5000)
     assert.equal(spans.length, 1, 'a renewed lease is kept past its first ttl'); assert.equal(spans[0].to, null, 'stopped early: ' + JSON.stringify(t.logs.filter(l => ['task_ended', 'scheduler'].includes(l.event)).map(l => [l.at.slice(17), l.node, l.why ?? l.role, l.scheduler])))
     open.quick = true
     const real = n.call.bind(n); n.call = async () => { throw Object.assign(Error('cut'), {code: 'E_UNREACHABLE'}) }
@@ -69,6 +69,18 @@ test('a member cut off mid-task aborts before its lease can be reassigned; the t
     assert.equal(spans.length, 2); assert.ok(spans[0].to !== null && spans[0].to <= spans[1].from, 'no overlap between the two runs')
     n.call = real; n.authenticate = keep
     await until(() => n.raft.state.tasks.job.state === 'done', 'reconciled after reconnection'); assert.equal(spans.length, 2)
+  } finally { await t.end() }
+})
+
+test('a member that cannot renew stops its work before the lease ends, not after', async () => {
+  let started = null, stopped = null
+  const t = await team(['a'], {opts: {runJob: (x, o) => new Promise((ok, fail) => { started = performance.now(); o.signal.addEventListener('abort', () => { stopped = performance.now(); fail(Object.assign(Error('aborted'), {code: 'E_ABORTED'})) }) })}})
+  try {
+    const a = t.nodes.a; await until(() => a.raft.role === 'leader', 'scheduler')
+    a.propose = async () => { throw Object.assign(Error('cut'), {code: 'E_NO_QUORUM'}) }
+    const deadline = performance.now() + 8000   // the production lease length, close to its end
+    const out = await a.execute({id: 'x', kind: 'k', cls: 'L1', params: {}, fence: 1}, {ttl: 60000, deadline})
+    assert.equal(out.result.why, 'lease_lost'); assert.ok(stopped - started > 1000, 'not stopped at once'); assert.ok(stopped < deadline, 'stopped ' + Math.round(stopped - deadline) + ' ms after the lease ended')
   } finally { await t.end() }
 })
 
@@ -97,10 +109,14 @@ test('authentication: unknown key, forged sender, replay, tampering, wrong clust
     await assert.rejects(as('b', t.keys.b.priv, {type: 'ping'}, genesis({cluster: 'other', voters: ['a'], congress: 'a'})))
     assert.equal((await as('b', t.keys.b.priv, {type: 'ping'})).id, 'a')
     for (const type of ['status', 'local', 'tasks']) await assert.rejects(as('b', t.keys.b.priv, {type}), {code: 'E_FORBIDDEN'})
-    const l = t.leader(), o = l.cfg.id === 'a' ? 'b' : 'a'
-    const toLeader = cmd => signedCall({priv: t.keys[o].priv, from: o, to: l.cfg.id, peerKey: t.keys[l.cfg.id].pub, url: 'http://127.0.0.1:' + l.port, gen: l.gen, message: {type: 'propose', cmd}})
-    await assert.rejects(toLeader({op: 'record', node: l.cfg.id, record: {}}), {code: 'E_FORBIDDEN'})
-    await assert.rejects(toLeader({op: 'members', node: o, members: {voters: [o], learners: []}}), {code: 'E_FORBIDDEN'})
+    const refusal = make => until(async () => {   // asks whoever is scheduler now; a change of scheduler in between is not an answer
+      const l = t.leader(); if (!l) return null
+      const o = l.cfg.id === 'a' ? 'b' : 'a'
+      const code = await signedCall({priv: t.keys[o].priv, from: o, to: l.cfg.id, peerKey: t.keys[l.cfg.id].pub, url: 'http://127.0.0.1:' + l.port, gen: l.gen, message: {type: 'propose', cmd: make(l.cfg.id, o)}}).then(() => 'accepted', e => e.code ?? 'no code')
+      return ['E_NOT_LEADER', 'E_NO_QUORUM', 'E_LEADER_LOST'].includes(code) ? null : code
+    }, 'an answer from the scheduler')
+    assert.equal(await refusal(l => ({op: 'record', node: l, record: {}})), 'E_FORBIDDEN')
+    assert.equal(await refusal((l, o) => ({op: 'members', node: o, members: {voters: [o], learners: []}})), 'E_FORBIDDEN')
     await assert.rejects(signedCall({priv: t.keys.b.priv, from: 'b', to: 'a', peerKey: evil.pub, url, gen: a.gen, message: {type: 'ping'}}), {code: 'E_UNAUTHENTICATED'})
     // replay and tampering: capture one valid request at a relay
     let got = null
@@ -186,7 +202,7 @@ test('an owner command given during a scheduler change waits for the new schedul
   const t = await team(['a', 'b', 'c'])
   try {
     await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
-    const old = t.leader().cfg.id, n = Object.values(t.nodes).find(x => x.cfg.id !== old)
+    const old = (await until(() => t.leader(), 'scheduler')).cfg.id, n = Object.values(t.nodes).find(x => x.cfg.id !== old)
     const changed = n.raft.onChange, lost = new Promise(ok => { n.raft.onChange = () => { changed(); if (!n.raft.leader) ok() } })   // the gap can be shorter than a poll
     const halted = t.halt(old); await lost; n.raft.onChange = changed
     const r = await n.dispatch(n.cfg.id, {type: 'propose', cmd: {op: 'record', record: {type: 'directive', key: 'k', cls: 'L1', body: {}}}})
@@ -258,7 +274,7 @@ test('promotion needs every voter to accept the new one; a full ledger refuses g
   const t = await team(['a', 'b', 'z'], {voters: ['a', 'b'], opts: {sizeMs: 0, timing: {...timing, electionMin: 3000}, runJob: async () => ({success: true, result: {}})}})   // one scheduler throughout
   try {
     await until(() => ['a', 'b'].every(i => t.nodes[i].raft.leader), 'scheduler')
-    const l = t.leader(), o = t.nodes[l.cfg.id === 'a' ? 'b' : 'a'], ask = () => l.dispatch(l.cfg.id, {type: 'promotable', node: 'z'})
+    const l = await until(() => t.leader(), 'scheduler'), o = t.nodes[l.cfg.id === 'a' ? 'b' : 'a'], ask = () => l.dispatch(l.cfg.id, {type: 'promotable', node: 'z'})
     assert.deepEqual((await ask()).refused.sort(), ['a', 'b'])
     l.cfg.peers.z.voter = true; assert.deepEqual(await ask(), {ok: false, refused: [o.cfg.id]}); o.cfg.peers.z.voter = true; assert.equal((await ask()).ok, true)
     await assert.rejects(t.nodes.z.call(l.cfg.id, {type: 'accepts', node: 'z'}).then(() => t.nodes.z.call(l.cfg.id, {type: 'promotable', node: 'z'})), {code: 'E_FORBIDDEN'})
