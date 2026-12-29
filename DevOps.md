@@ -46,6 +46,8 @@ No new infrastructure is involved.
 
 ## Release
 
+Cadence: one new version every hour (AGENTS.md, section 15). The steps below apply to every one of them.
+
 1. Integrate agent branches into `release/vX.Y` and resolve conflicts by keeping both sides' intent.
    Renumber migrations so each schema version is unique.
 2. Bump `VERSION` (`lib/paths.mjs`), `package.json` and the installed-version assertion in `test.mjs`. Date the

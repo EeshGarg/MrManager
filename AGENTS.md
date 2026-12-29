@@ -228,3 +228,14 @@ Three tracks, each with its own branch namespace:
   verified archival, native Linux verification, and safe MCP/API accessibility.
 - Feature expansions under the doctrine are authorized. Every rule in section 2, section 12 and the release gates still
   applies. Private material is archived only to private repositories, and `competitors/` stays outside public repositories.
+
+## 15. One new version every hour (owner-issued 2026-12-29)
+
+- MrManager gets one new version every hour, installed on all member machines.
+- The target for each version is 5 new features and 5 quality-of-life changes, shared between the owner and the sessions
+  on the three machines (G16, Precision, Bessie). Each item has one owner and one branch, agreed before work starts.
+- The hour never overrides section 2 or the release gates: only finished, tested changes that another machine reviewed are
+  shipped. Fewer items are fine; never invent, split or rename an item to reach the number.
+- If nothing is ready, no version is shipped. That hour is reported to the owner as missed, with the reason and the next step.
+- Update one machine at a time, with quorum confirmed before and after each. Keep the previous version ready for rollback.
+- After each version, report to the owner what shipped, what was left out, and which version each machine really runs.
