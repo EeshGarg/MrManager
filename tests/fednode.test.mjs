@@ -13,13 +13,15 @@ import {congressGuard, daemonBridge, fed, sourceCommit, supervise, swapDir, tunn
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
+import * as rep from '../lib/fedreport.mjs'
+import {apply, newState} from '../lib/fedledger.mjs'
 
 const REPO = resolve(import.meta.dirname, '..')
 const timing = {heartbeat: 50, electionMin: 400, electionSpread: 300, standbyDelay: 200, proposeTimeout: 4000}
 const sleep = ms => new Promise(r => setTimeout(r, ms))
 async function until(fn, what, ms = 30000) { const t = Date.now(); for (;;) { let v = null; try { v = await fn() } catch {} if (v) return v; if (Date.now() - t > ms) assert.fail('timed out: ' + what); await sleep(20) } }
 const port = () => new Promise(ok => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)) }) })
-const roomy = {free: () => 64000, memTotal: 64000, logical: 8, load: 0}
+const roomy = {free: () => 64000, memTotal: 64000, logical: 8, load: 0, net: async () => null}
 
 async function team(ids, {voters = ids, opts = {}, cfg = {}} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'mr-fednode-')), keys = {}, ports = {}, nodes = {}
@@ -465,4 +467,59 @@ test('during an update no supervisor starts the member; an abandoned mark expire
     await supervise(p); assert.equal(existsSync(p.logs), false, 'returned before it did anything')
     const old = (Date.now() - 300000) / 1000; utimesSync(mark, old, old); assert.equal(updating(p), false)
   } finally { rmSync(root, {recursive: true, force: true}) }
+})
+
+test('hourly report: work, errors, recovery and machine use reach every member; a restart in the hour keeps the report and the counters', async () => {
+  const HOUR = 3600000, t0 = Date.now(); let at = t0
+  const t = await team(['a', 'b'], {opts: {now: () => at, load: 0.5, free: () => 32000, net: async () => ({rx: (1 + (at - t0) / HOUR) * 5 * 2 ** 20, tx: 2 ** 20}), runJob: async x => { if (x.id === 'bad') throw Object.assign(Error('secret path'), {code: 'E_TEST'}); return {success: true, result: {}} }}})
+  const slot = () => Math.floor(at / HOUR), get = (n, by, s = slot()) => t.nodes[n].raft.state.reports['portfolio/hourly']?.find(r => r.node === by && r.slot === s)?.body
+  try {
+    for (const [x, y] of [['a', 'b'], ['b', 'a']]) await until(() => get(x, y), 'first report of ' + y)
+    const {a} = t.nodes; await submit(a, 'good', {target: 'b'}); await submit(a, 'bad', {target: 'b', max_attempts: 1}); await submit(a, 'none', {kind: 'unknown-kind', target: 'b'})
+    await until(() => a.raft.state.tasks.good.state === 'done' && a.raft.state.tasks.bad.state === 'failed', 'both ended')
+    const first = JSON.stringify(get('a', 'b')); await t.halt('b'); await t.boot('b'); await until(() => t.nodes.b.raft.leader && a.raft.leader, 'back'); await sleep(500)
+    assert.equal(JSON.stringify(get('a', 'b')), first, 'the restart did not replace the report'); assert.equal(t.nodes.b.store.outboxCount(), 0)
+    at += HOUR; const r = await until(() => get('a', 'b'), 'next report'); await until(() => get('b', 'a'), 'also from the other member')
+    assert.equal(r.minutes, 60); assert.equal(r.completed, 1, 'counters survived the restart'); assert.equal(r.errors.task_failed, 1); assert.equal(r.recovery.member_started, 1)
+    assert.deepEqual(r.last_errors.filter(e => e.task).map(e => [e.error, e.code, e.task]), [['task_failed', 'E_TEST', 'bad']]); assert.ok(!JSON.stringify(r).includes('secret path'), 'codes only')
+    assert.deepEqual(r.cpu, {now_pct: 50, avg_pct: 50, peak_pct: 50, logical: 8}); assert.equal(r.ram.used_pct, 50); assert.equal(r.net.rx_mib, 5); assert.equal(r.net.tx_mib, 0); assert.equal(r.net.peers, 1)
+    assert.equal(r.disks[0].name, 'data'); assert.ok(r.disks[0].total_gib > 0); assert.equal(r.pending.queued, 1); assert.equal(r.pending.for_this_member, 1); assert.deepEqual(r.active, [])
+    for (const k of ['repos', 'unregistered', 'running', 'scheduler', 'unanswered']) assert.ok(k in r, 'earlier field kept: ' + k)
+  } finally { await t.end() }
+})
+
+test('hourly report: the longest one fits the ledger rule of every version, and the ledger keeps 240; a wrapped or missing counter is not invented', async () => {
+  const y = rep.newTally(0, null, {rx: 9 * 2 ** 20, tx: 0}), long = 'x'.repeat(96), id = 'p'.repeat(32)
+  for (const e of ['executor_error', 'work_error', 'timer_error', 'reconcile_refused', 'peer_down', 'tunnel_down', 'tunnel_stuck', 'message_unanswered']) for (let i = 0; i < 9; i++) rep.count(y, new Date(0).toISOString(), e, {task: long, peer: id, code: 'E' + 'X'.repeat(39), reason: 'user@host'})
+  const wide = {now: 3600000, version: '1', capacity: {cpu_load: null, cpu_logical: 8, mem_total: 100, mem_free: 25}, disks: Array(8).fill({name: id, free_gib: 1, total_gib: 1}), net: {rx: 2 * 2 ** 20, tx: null}, peers: [true, false], active: Array(99).fill({task: long, operation: long}), pending: {}}
+  const b = rep.build({repos: 0}, y, wide); assert.ok(JSON.stringify(b).length <= rep.MAX_REPORT); assert.equal(b.last_errors.length, 5); assert.ok(!JSON.stringify(b).includes('user@host'))
+  assert.equal(b.net.rx_mib, 2); assert.equal(b.net.tx_mib, null); assert.equal(b.cpu.avg_pct, null); assert.equal(b.ram.used_pct, 75)
+  const huge = rep.build({repos: 0}, y, {...wide, disks: Array(60).fill(wide.disks[0])}); assert.equal(huge.shortened, true); assert.ok(JSON.stringify(huge).length <= rep.MAX_REPORT)
+  const st = newState(['a']); for (let i = 0; i < 1000; i++) assert.equal(apply(st, {op: 'report', node: 'a', t: i, report: {scope: 'portfolio', name: 'hourly', slot: i, body: b}}, i).ok, true)
+  assert.equal(st.reports['portfolio/hourly'].length, 240); assert.ok(JSON.stringify(st).length < 240 * (rep.MAX_REPORT + 100))
+  assert.deepEqual(rep.parseNetDev('Inter-| Receive | Transmit\n face |bytes packets\n    lo: 7 0 0 0 0 0 0 0 7 0\n  eth0:100 1 0 0 0 0 0 0 200 1 0\n docker0: 5 0 0 0 0 0 0 0 5 0\n'), {rx: 100, tx: 200})
+  assert.deepEqual((await rep.disks(tmpdir(), {same: {path: tmpdir(), cls: 'L1'}, gone: {path: join(tmpdir(), 'no-such-folder-x'), cls: 'L1'}, hidden: {path: tmpdir(), cls: 'L3'}})).map(d => [d.name, d.total_gib === null]), [['data', false], ['gone', true]])
+  if (process.platform === 'win32') { const n = await rep.netTotals(); assert.ok(n && n.rx >= 0 && n.tx >= 0) }
+})
+
+test('hourly report: a clock set back or forth never replaces a full report with an empty one; one that was far ahead does not stop the reports', async () => {
+  const HOUR = 3600000, N = Math.floor(Date.now() / HOUR), clock = (h, min) => (N + h) * HOUR + min * 60000; let at = clock(0, 1)
+  const t = await team(['a'], {opts: {now: () => at, runJob: async () => ({success: true, result: {}})}})
+  const get = h => t.nodes.a.raft.state.reports['portfolio/hourly']?.find(r => r.slot === N + h)?.body, text = h => JSON.stringify(get(h)), polls = () => sleep(400)
+  const work = async id => { await submit(t.nodes.a, id); await until(() => t.nodes.a.raft.state.tasks[id].state === 'done', id) }
+  try {
+    await until(() => get(0), 'hour 0'); await work('one'); at = clock(1, 1); await until(() => get(1)?.completed === 1, 'hour 1'); await work('two')
+    const was = [text(0), text(1)]
+    at = clock(0, 56); await polls(); assert.equal(text(0), was[0], 'set back across the hour')
+    await t.halt('a'); await t.boot('a'); await until(() => t.nodes.a.raft.leader, 'back'); await polls(); assert.equal(text(0), was[0], 'also after a restart')
+    at = clock(1, 0); await polls(); assert.equal(text(1), was[1], 'the same hour again')
+    at = clock(2, 0); const r = await until(() => get(2), 'hour 2'); assert.equal(r.completed, 1, 'nothing lost'); assert.equal(r.minutes, 64, 'counted from the correction')
+    const two = text(2); at = clock(1000, 0); const far = await until(() => get(1000) && text(1000), 'far ahead')
+    at = clock(2, 5); await polls(); assert.equal(text(2), two, 'back from far ahead')
+    await work('three'); at = clock(3, 0); assert.equal((await until(() => get(3), 'hour 3 is not held up')).minutes, 55)
+    at = clock(1000, 0); await work('four'); await polls(); assert.equal(text(1000), far, 'used up and too little to say')
+    t.nodes.a.tally.ran = rep.REPLACE_MS; await until(() => get(1000).completed === 1, 'replaced once enough is waiting'); assert.equal(t.nodes.a.raft.state.reports['portfolio/hourly'].length, 5)
+  } finally { await t.end() }
+  let y = rep.newTally(0); for (let i = 0; i < 1000; i++) y = rep.nextTally(y, i, i, null)
+  assert.equal(y.slots.length, 240); assert.equal(rep.due(y, 999), false); assert.equal(rep.due(y, 1000), true); rep.sample(y, {cpu: null, ram: 0, ms: rep.REPLACE_MS}); assert.equal(rep.due(y, 999), true)
 })
