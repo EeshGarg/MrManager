@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {Worker} from 'node:worker_threads'
 import {Raft, RaftStore} from '../lib/fedraft.mjs'
 import {apply, newState} from '../lib/fedledger.mjs'
 
@@ -21,9 +22,11 @@ function cluster(ids, {timing = {}, voters = ids, lossy = 0, seed = 1} = {}) {
     nodes[id] = new Raft({id, voters, store, timing: {...T, ...timing}, send: async (to, m) => {
       const wire = JSON.parse(JSON.stringify(m))
       await sleep(rnd() * 5)
+      await net.hold?.(id, to, wire)
       if (!link(id, to) || !nodes[to] || rnd() < net.loss) throw Error('down')
       const r = JSON.parse(JSON.stringify(nodes[to].receive(id, wire)))
       if (rnd() < net.loss) { if (rnd() < 0.5) try { nodes[to]?.receive(id, wire) } catch {} throw Error('reply lost') }   // delivered (maybe twice) but unanswered
+      await net.late?.(id, to, wire)
       return r
     }})
     nodes[id].start(); return nodes[id]
@@ -38,6 +41,46 @@ function cluster(ids, {timing = {}, voters = ids, lossy = 0, seed = 1} = {}) {
 const task = (id, o = {}) => ({op: 'submit', id: 's-' + id, node: 'a', task: {id, kind: 'k', cls: 'L1', params: {}, ...o}})
 const offer = {kinds: ['k'], max_class: 'L1', mem_mib: 4096, cpus: 4}
 const claim = (node, id, ttl = 60000) => ({op: 'claim', id, node, offer, ttl})
+
+test('a commit that takes over 500 ms is logged with its operation, at most one line per interval', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedslowc-')), file = join(dir, 's.sqlite'), lines = []
+  const store = new RaftStore(file, {log: (event, d) => lines.push({event, ...d})})
+  // another connection holds the write lock for 800 ms, so the commit here waits for it as it would for a slow disk
+  const held = async () => {
+    const w = new Worker(`const {workerData, parentPort} = require('node:worker_threads'), {DatabaseSync} = require('node:sqlite')
+      const db = new DatabaseSync(workerData); db.exec('BEGIN IMMEDIATE'); parentPort.postMessage('locked'); setTimeout(() => { db.exec('COMMIT'); db.close() }, 800)`, {eval: true, workerData: file})
+    const gone = new Promise(r => w.once('exit', r))
+    await new Promise(r => w.once('message', r))
+    return {gone}
+  }
+  try {
+    store.append([{idx: 1, term: 1, cmd: {}}]); assert.deepEqual(lines, [], 'a quick commit is not logged'); assert.equal(store.last.step, 'append')
+    let {gone} = await held(); store.append([{idx: 2, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 1); assert.equal(lines[0].event, 'slow_commit'); assert.equal(lines[0].op, 'append'); assert.ok(lines[0].ms > 500, lines[0].ms + ' ms')
+    ;({gone} = await held()); store.append([{idx: 3, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 1, 'the second one within the interval is only counted')
+    store.slowEveryMs = 0
+    ;({gone} = await held()); store.append([{idx: 4, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 2); assert.equal(lines[1].suppressed, 1)
+    store.slowMs = -1
+    store.set('hard', {term: 1}); store.snapshot({idx: 1, term: 1, state: {}}); store.outboxAdd('i', null, {}); store.outboxDrop(1)
+    assert.deepEqual(lines.slice(2).map(l => l.op), ['persist', 'snapshot', 'outbox_add', 'outbox_drop'], 'every write is timed, a nested one once')
+  } finally { store.close(); rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+test('a scheduler that gets no answers at all steps down within the election time of its cut, not later', async () => {
+  const electionMin = 1500, c = cluster(['a', 'b', 'c'], {timing: {heartbeat: 200, electionMin, electionSpread: 400}})
+  try {
+    await until(() => c.leader(), 'first leader'); await c.propose(task('t0'))
+    const old = c.leader(); await sleep(1000)
+    c.net.hold = (from, to) => from === old.id || to === old.id ? new Promise(() => {}) : undefined   // nothing arrives and nothing fails
+    const t0 = performance.now()
+    await until(() => old.role !== 'leader', 'stepped down')
+    const took = performance.now() - t0
+    assert.ok(took <= electionMin + 250, 'stepped down after ' + Math.round(took) + ' ms')
+    await assert.rejects(old.propose(task('late')), {code: 'E_NOT_LEADER'})
+  } finally { c.end() }
+})
 
 test('three voters elect one scheduler; killing it fails over and nothing is lost or run twice', async () => {
   const c = cluster(['a', 'b', 'c'])
@@ -191,3 +234,194 @@ test('ledger rules: classification, fencing, expiry, retries, dedupe key, late r
   assert.equal(go({op: 'record', record: {type: 'directive', key: 'd', cls: 'L1', body: 2, rev: 0}}).code, 'E_CONFLICT')
   assert.equal(go({op: 'constructor'}).code, 'E_UNSUPPORTED')
 })
+
+// The third voter is gone, so the leader has no spare vote.
+async function pair(timing) {
+  const c = cluster(['a', 'b', 'c'], {timing})
+  await until(() => c.leader(), 'first leader')
+  c.kill(['a', 'b', 'c'].find(x => x !== c.leader().id))
+  const l = await until(() => c.leader(), 'leader'), f = Object.values(c.nodes).find(n => n !== l)
+  await c.propose(task('p0')); await until(() => f.applied === l.applied, 'in step')
+  return {c, l, f}
+}
+
+test('one unanswered request holds up neither heartbeats nor writes: the next appends go beside it, as ordinary appends', async () => {
+  const {c, l, f} = await pair()
+  try {
+    const term = l.term, beside = []
+    let lost = null
+    c.net.hold = (from, to, m) => {
+      if (from !== l.id || to !== f.id) return
+      if (!lost) { lost = m; return sleep(T.electionMin * 8).then(() => { throw Error('timed out') }) }
+      beside.push(m)
+    }
+    await until(() => lost, 'a request is lost')
+    const t0 = Date.now()
+    await l.propose(task('p1'))
+    assert.ok(Date.now() - t0 < T.electionMin, 'the write did not wait for the lost request: ' + (Date.now() - t0) + ' ms')
+    for (let i = 0; i < 60; i++) { assert.deepEqual([l.role, l.term, f.leader], ['leader', term, l.id], 'after ' + i * 20 + ' ms'); await sleep(20) }
+    assert.deepEqual(Object.keys(beside[0]), ['type', 'term', 'prevIdx', 'prevTerm', 'entries', 'commit'], 'nothing an older member does not know')
+    assert.ok(beside.every(m => m.type === 'append'))
+  } finally { c.end() }
+})
+
+test('a snapshot that is still on the way is not sent a second time beside itself', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {compactAt: 5}})
+  try {
+    const l = await until(() => c.leader(), 'leader'), away = ['a', 'b', 'c'].find(x => x !== l.id)
+    c.kill(away)
+    for (let i = 0; i < 12; i++) await c.propose(task('t' + i))
+    let release; const held = new Promise(r => { release = r }), sent = []
+    c.net.hold = (from, to, m) => { if (to !== away) return; sent.push(m.type); if (m.type === 'snapshot') return held }
+    const back = c.boot(away)
+    await until(() => sent.includes('snapshot'), 'snapshot sent')
+    await sleep(T.heartbeat * 6)
+    assert.equal(sent.filter(x => x === 'snapshot').length, 1); assert.ok(sent.filter(x => x === 'append').length > 2)
+    release()
+    await until(() => back.applied === c.leader().applied, 'caught up')
+    assert.deepEqual(back.state, c.leader().state)
+  } finally { c.end() }
+})
+
+test('a peer that answers later than the quorum window does not keep a leader in office, however many answers are still on the way', async () => {
+  const {c, l} = await pair()
+  try {
+    c.net.late = from => from === l.id ? sleep(T.electionMin * 3) : null
+    const t0 = Date.now()
+    await until(() => l.role !== 'leader', 'steps down', 5000)
+    assert.ok(Date.now() - t0 < T.electionMin * 2.5, 'stepped down after ' + (Date.now() - t0) + ' ms')
+    await sleep(T.electionMin * 3)   // the late answers arrive now
+    assert.notEqual(l.role, 'leader')
+  } finally { c.end() }
+})
+
+test('a leader whose own process stood still past the quorum window steps down at once', async () => {
+  const {c, l} = await pair()
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, T.electionMin * 2)
+    await sleep(T.heartbeat)
+    assert.notEqual(l.role, 'leader')
+  } finally { c.end() }
+})
+
+test('a failed election is retried soon, without raising the term', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {electionMin: 1500, electionSpread: 100}})
+  try {
+    await until(() => c.leader(), 'leader')
+    const term = c.leader().term
+    let asked = 0
+    c.net.hold = (from, to, m) => { if (m.type === 'prevote') asked++; throw Error('stalled') }
+    await sleep(5000)
+    assert.ok(asked > 40, 'pre-votes asked: ' + asked)   // one round in each election time would be about 18
+    assert.ok(Object.values(c.nodes).every(n => n.term === term && n.role === 'follower'))
+    c.net.hold = null
+    await until(() => c.leader(), 'leader again', 1000)
+  } finally { c.end() }
+})
+
+test('requests and answers delayed at random, some past the quorum window: never two leaders in one term, and replicas converge', async () => {
+  const c = cluster(['a', 'b', 'c'])
+  try {
+    let s = 7; const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648
+    const wait = () => rnd() < 0.15 ? sleep(rnd() * T.electionMin * 2) : null
+    c.net.hold = wait; c.net.late = wait
+    const leaders = new Map()
+    const look = setInterval(() => { for (const n of Object.values(c.nodes)) if (n.role === 'leader') { const x = leaders.get(n.term) ?? new Set(); x.add(n.id); leaders.set(n.term, x) } }, 5)
+    try { for (let i = 0; i < 20; i++) { await c.propose(task('d' + i), undefined, 60000); await sleep(100) } } finally { clearInterval(look) }
+    for (const [term, x] of leaders) assert.equal(x.size, 1, 'term ' + term + ': ' + [...x])
+    c.net.hold = c.net.late = null
+    await until(() => { const l = c.leader(); return l && Object.values(c.nodes).every(n => n.applied === l.applied) }, 'converged')
+    for (const n of Object.values(c.nodes)) assert.deepEqual(n.state, c.leader().state)
+  } finally { c.end() }
+})
+
+test('over a link slower than the heartbeat a follower behind the compaction point still gets its snapshot', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {heartbeat: 100, electionMin: 1500, electionSpread: 100, compactAt: 20, batch: 8}})
+  try {
+    await until(() => c.leader(), 'first leader')
+    const l = c.leader(), away = Object.keys(c.nodes).find(i => i !== l.id), sent = []
+    c.isolate(away)
+    for (let i = 0; i < 30; i++) await c.propose(task('t' + i), [l.id])
+    assert.ok(l.base > c.nodes[away].last, 'compacted past what the follower has')
+    // heal between two heartbeats, so nothing sent while it was cut off still gets through
+    const old = l.peer(away); await until(() => { const q = performance.now() - old.sent; return q > 30 && q < 70 }, 'a quiet moment')
+    c.net.hold = async (from, to, m) => { if (to === away) { sent.push(m.type); await sleep(125) } }
+    c.net.late = async (from, to) => { if (to === away) await sleep(125) }
+    c.heal(); l.peers.clear(); l.others().forEach(p => l.peer(p))   // as newly elected: it assumes the follower is up to date and learns otherwise
+    await until(() => Object.keys(c.nodes[away].state.tasks).length === 30, 'snapshot installed', 8000)
+    assert.equal(sent[0], 'append'); assert.equal(l.role, 'leader')
+  } finally { c.end() }
+})
+
+// Consensus driven by hand, no timers: a scheduler 'a' with an append to 'b' for entries 2..12 unanswered, while 'c' confirms 2..6,
+// so 'a' compacts at 6 and 'b' comes to need a snapshot that ends below what that append carries.
+async function hungAppend(run, timing = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedsnap-')), nodes = {}, wire = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  for (const id of ['a', 'b', 'c']) {
+    nodes[id] = new Raft({id, voters: ['a', 'b', 'c'], store: new RaftStore(join(dir, id + '.sqlite')), timing: {heartbeat: 60000, compactAt: 6, ...timing},
+      send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+    nodes[id].stopped = false
+  }
+  const {a, b} = nodes
+  const h = {a, b,
+    kept: () => assert.ok(b.last >= a.peer('b').match, `b holds up to ${b.last}, the scheduler counts ${a.peer('b').match}`),
+    receive: x => { const r = clone(nodes[x.to].receive('a', x.m)); h.kept(); return r },
+    async answer(x, r = h.receive(x)) { x.ok(r); await flush(); h.kept() },
+    async drop(...xs) { for (const x of xs) x.fail(Error('timed out')); await flush() },
+    take: to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false)),
+    async tick(p) { a.peer(p).sent = -Infinity; a.replicate(p); await flush() },   // a heartbeat later
+    async propose(n) { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() },
+  }
+  try {
+    a.term = 1; a.lead(); await flush()
+    while (wire.length) await h.answer(wire.shift())
+    await h.propose(5); await h.drop(...h.take('b'), ...h.take('c'))
+    await h.tick('c'); const [toC] = h.take('c')
+    await h.propose(6); await h.drop(...h.take('b'), ...h.take('c'))
+    await h.tick('b'); const [hung] = h.take('b')
+    assert.deepEqual([hung.m.entries[0].idx, hung.m.entries.at(-1).idx], [2, 12])
+    await h.answer(toC)
+    assert.deepEqual([a.base, a.last, a.peer('b').next], [6, 12, 2])
+    await run(h, hung)
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+}
+
+test('a snapshot never costs a voter entries the scheduler counts as stored there, whether the open append arrives before it or after', async () => {
+  for (const order of ['append first', 'append first, its answer lost', 'snapshot first']) await hungAppend(async (h, hung) => {
+    await h.tick('b')
+    const beside = h.take('b'), snap = beside.find(x => x.m.type === 'snapshot')
+    if (order === 'snapshot first') {
+      if (snap) await h.answer(snap)   // sent beside the open append
+      else {                           // the append times out, the snapshot goes, and the old append is delivered late
+        await h.drop(hung, ...beside); await h.tick('b')
+        for (const x of h.take('b')) await h.answer(x)
+      }
+      h.receive(hung)
+      if (snap) await h.answer(hung)
+    } else {
+      const r = h.receive(hung), after = snap ? h.receive(snap) : null
+      if (order === 'append first') await h.answer(hung, r); else await h.drop(hung)
+      for (const x of beside) await h.answer(x, x === snap ? after : undefined)
+    }
+    for (let i = 0; i < 20; i++) { await h.tick('b'); for (const x of h.take('b')) await h.answer(x) }
+    assert.equal(h.b.last, h.a.last, order + ': caught up')
+  })
+})
+
+test('while an append beyond the snapshot point hangs, the scheduler keeps its role on empty appends, and the snapshot follows', () => hungAppend(async (h, hung) => {
+  const electionMin = 200, t0 = performance.now()
+  while (performance.now() - t0 < electionMin * 3) {   // c is silent: only b's answers can keep the role
+    await h.propose(1); h.a.peer('b').sent = -Infinity; h.a.tick(); await sleep(20)
+    for (const x of h.take('b')) { assert.deepEqual([x.m.type, x.m.entries], ['append', []], 'nothing beyond the snapshot point starts'); await h.answer(x) }
+    h.take('c')
+    assert.equal(h.a.role, 'leader')
+  }
+  await h.drop(hung); await h.tick('b')
+  const [snap] = h.take('b'); assert.equal(snap.m.type, 'snapshot'); assert.equal(snap.m.idx, 6)
+  await h.tick('b')
+  for (const x of h.take('b')) { assert.deepEqual(x.m.entries, [], 'nothing beyond an open snapshot starts'); await h.answer(x) }
+  await h.answer(snap)
+  for (let i = 0; i < 20; i++) { await h.tick('b'); for (const x of h.take('b')) await h.answer(x) }
+  assert.equal(h.b.last, h.a.last)
+}, {electionMin: 200}))
