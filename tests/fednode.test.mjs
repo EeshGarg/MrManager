@@ -681,3 +681,15 @@ test('one registration at a time for a project root; a repeat of a waiting one s
   assert.deepEqual(most, {R: 1, Q: 1}); assert.equal(started.length, 4); assert.ok(started.indexOf('Q:s1') < started.indexOf('R:s1'), 'another root does not wait')
   await go('R', 's1'); assert.equal(started.length, 5, 'not cached')
 })
+
+test('no text a peer chooses reaches a slow_request or loop_lag line', async () => {
+  const t = await team(['a'], {opts: {daemon: async () => ({}), slowMs: 0, slowEveryMs: 0}})
+  try {
+    const a = t.nodes.a, type = m => { a.slow('b', 'in', m, 5); return t.logs.filter(x => x.event === 'slow_request').at(-1).type }
+    assert.deepEqual(['prevote', 'vote', 'append', 'snapshot', 'peer text'].map(x => type({type: 'raft', m: {type: x}})), ['prevote', 'vote', 'append', 'snapshot', 'raft'])
+    assert.equal(type({type: 'ping', m: {type: 'peer text'}}), 'ping')
+    const step = async op => { await a.serveDaemon('a', {op, project: 'p'}); return a.store.last.step }
+    assert.equal(await step('heartbeat'), 'daemon_bridge heartbeat')
+    for (const op of ['peer text', 'constructor']) assert.equal(await step(op), 'daemon_bridge unknown')
+  } finally { await t.end() }
+})
