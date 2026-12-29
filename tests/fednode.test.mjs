@@ -11,7 +11,8 @@ import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
 import {congressGuard, daemonBridge, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
-import {readSecret, writeSecret} from '../lib/secrets.mjs'
+import {readSecret, writeSecret, _setSecretTool} from '../lib/secrets.mjs'
+import {discoverProject} from '../lib/identity.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
 
@@ -344,6 +345,56 @@ test('an unlock that fails, hangs or prints nothing is an error: never an empty 
     await refused('not started', 'ENOENT')
     assert.deepEqual(calls, [])
   } finally { childProcess.execFile = real; syncBuiltinESMExports(); rmSync(resolve(p.config, '..'), {recursive: true, force: true}) }
+})
+
+test('a blocking read that fails, times out or prints nothing is an error without the input or output, never an empty key', t => {
+  const p = resolvePaths({MR_ROOT: mkdtempSync(join(tmpdir(), 'mr-fedread-'))}), BLOB = 'blob-input-7f3a', real = childProcess.execFileSync
+  mkdirSync(p.credentials, {recursive: true})
+  const put = record => writeFileSync(join(p.credentials, 'k.secret'), JSON.stringify({v: 1, ...record}))
+  let script = '', limit = 20000
+  childProcess.execFileSync = (f, args, o) => {
+    assert.equal(f, 'powershell.exe'); assert.equal(o.timeout, 20000); assert.ok(!args.join(' ').includes(BLOB), 'the input is not on the command line')
+    return real(process.execPath, ['-e', script], {...o, timeout: limit})
+  }
+  syncBuiltinESMExports()
+  const refused = (what, expected) => assert.throws(() => readSecret(p, 'k'), e => {
+    for (const [k, v] of Object.entries(expected)) assert.equal(e[k], v, what + ': ' + e.message)
+    assert.deepEqual([e.stdout, e.stderr, e.output], [undefined, undefined, undefined], what)
+    assert.ok(![BLOB, 'partial-key'].some(x => (e.message + JSON.stringify(e)).includes(x)), what + ': ' + e.message)
+    return true
+  }, what)
+  t.after(() => { childProcess.execFileSync = real; syncBuiltinESMExports(); rmSync(resolve(p.config, '..'), {recursive: true, force: true}) })
+  for (const backend of ['dpapi', 'dpapi-machine']) {
+    put({backend, blob: BLOB})
+    script = 'process.stdout.write("partial-key"); process.exitCode = 1'; limit = 20000; refused('failed', {status: 1})
+    script = 'process.stdout.write("partial-key"); setTimeout(() => {}, 30000)'; limit = 500; refused('timed out', {code: 'ETIMEDOUT'})
+    script = 'process.stdout.write(" ")'; limit = 20000; refused('no output', {message: 'no output from powershell.exe'})
+  }
+  for (const value of ['', undefined]) { put({backend: 'file', value}); refused('empty record', {message: 'empty secret record'}) }
+  put({backend: 'secret-tool'}); _setSecretTool(() => ({status: 0, stdout: '\n'})); t.after(() => _setSecretTool(null))
+  refused('empty lookup', {code: 'E_NO_CREDENTIAL_STORE'})
+  assert.equal(readSecret(p, 'absent'), null, 'no record: no key is configured')
+})
+
+test('registration in its worker: an empty or absent enrollment key is a clear error and nothing is sent without a key', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedreg-')), p = resolvePaths({MR_ROOT: root}), repo = join(root, 'repo'), seen = []
+  const server = createHttpServer((q, res) => { seen.push(q.headers.authorization ?? null); q.resume(); res.end(JSON.stringify({ok: false, error: {code: 'E_AUTH', message: 'refused'}})) })
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok))
+  try {
+    mkdirSync(p.credentials, {recursive: true}); mkdirSync(p.config, {recursive: true}); execFileSync('git', ['init', '-q', repo], {windowsHide: true})
+    writeFileSync(p.configFile, JSON.stringify({port: server.address().port}))
+    const daemon = daemonBridge(p), register = () => daemon({op: 'register', input: {provider: 'claude', session: 's'}, project: 'p1', root: repo})
+    const enroll = join(p.credentials, 'enroll.secret')
+    writeFileSync(enroll, JSON.stringify({v: 1, backend: 'file', value: ''}))
+    await assert.rejects(register(), {message: 'empty secret record'})
+    rmSync(enroll)
+    await assert.rejects(register(), {code: 'E_AUTH', message: /enrollment credential not found/})
+    assert.deepEqual(seen, [])
+    // a stale project key and no enrollment key: the retry must not go out without one
+    writeSecret(p, 'project-' + discoverProject(repo).id, 'stale-key', {env: {MR_SECRET_BACKEND: 'file'}})
+    await assert.rejects(register(), {code: 'E_AUTH', message: /enrollment credential not found/})
+    assert.deepEqual(seen, ['Bearer stale-key'])
+  } finally { server.closeAllConnections(); server.close(); rmSync(root, {recursive: true, force: true, maxRetries: 5}) }
 })
 
 test('the unlocked key appears in no slow_request, loop_lag or slow_commit line', async () => {
