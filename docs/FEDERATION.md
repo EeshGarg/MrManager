@@ -141,6 +141,7 @@ fast-forwards the checkout, installs the release and starts the member; how the 
 - To sign, once: `ssh-keygen -t ed25519 -f <private key file>` with a passphrase, on the machine that makes releases. The private key stays there. For each release:
   `git -c gpg.format=ssh -c user.signingKey=<private key file> tag -s fed-vX.Y.Z <commit>`. End the message with a `Signed-off-by:` line while a member still runs 0.19.0, which looks for that line and not for the signature.
 - What it does not do: whoever holds an allowed key can still release bad code, and whoever controls the remote can hide a new release. `mr fed install` checks no signature: it installs the folder it is run from.
+  `sync` is itself code of the checkout: let only `sync` move that checkout. After a `git pull` there, unchecked code would do the checking.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for
