@@ -69,8 +69,9 @@ also when ssh is still running but the link no longer works. `status` gives the 
 `TASK` and opens Claude Code on it only if the owner answers `y`.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
-Both this and `fed-boot.ps1` work only for an account that is itself an administrator: Windows refuses such a task for another account without that
-account's password. There is no supported way yet to start the member at boot under an account without administrator rights.
+If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for
+the password of the member's account once and does not store it. The account also needs the right to log on as a batch job; the script reports when its test run
+fails. The task starts the member at boot and checks every 5 minutes, so it also takes over from one started by hand. It refuses a member without a machine key.
 
 **A key for the link only:** `mr fed tunnel-key --listen 48751` prints one restricted `authorized_keys` line for the other machine. Use a different
 port for each pair of machines. With three voters every pair needs its own link: a link relayed through a third machine is lost with that machine.

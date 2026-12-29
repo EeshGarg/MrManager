@@ -1,14 +1,14 @@
 // Federation members over real signed HTTP, including separate OS processes that are killed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync} from 'node:fs'
+import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync, utimesSync} from 'node:fs'
 import {createServer} from 'node:net'
 import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, daemonBridge, swapDir, tunnel, tunnelArgs} from '../lib/fedcli.mjs'
+import {congressGuard, daemonBridge, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
@@ -61,7 +61,7 @@ test('a member cut off mid-task aborts before its lease can be reassigned; the t
     await until(() => t.leader(), 'scheduler'); await submit(t.leader(), 'job')
     const owner = await until(() => t.leader()?.raft.state.tasks.job.node, 'claimed'), n = t.nodes[owner]
     await until(() => spans.length === 1, 'running'); await sleep(2500)
-    assert.equal(spans.length, 1, 'a renewed lease is kept past its first ttl'); assert.equal(spans[0].to, null)
+    assert.equal(spans.length, 1, 'a renewed lease is kept past its first ttl'); assert.equal(spans[0].to, null, 'stopped early: ' + JSON.stringify(t.logs.filter(l => ['task_ended', 'scheduler'].includes(l.event)).map(l => [l.at.slice(17), l.node, l.why ?? l.role, l.scheduler])))
     open.quick = true
     const real = n.call.bind(n); n.call = async () => { throw Object.assign(Error('cut'), {code: 'E_UNREACHABLE'}) }
     const keep = n.authenticate.bind(n); n.authenticate = () => { throw Error('cut') }
@@ -376,4 +376,13 @@ test('an update waits for a folder in use; if it stays in use the old version re
     const go = swapDir(dest, next, {tries: 100, pause: 20}); await sleep(200); closeSync(fd); fd = null; await go; assert.equal(now(), 'new'); assert.equal(readFileSync(join(dest + '.previous', 'v'), 'utf8'), 'old')
     put(next, 'newer'); fd = openSync(join(next, 'v'), 'r'); await assert.rejects(swapDir(dest, next, {tries: 3, pause: 20})); assert.equal(now(), 'new', 'put back')
   } finally { if (fd !== null) closeSync(fd); rmSync(d, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+test('during an update no supervisor starts the member; an abandoned mark expires', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedupd-')), p = resolvePaths({MR_ROOT: root}), mark = join(p.state, 'federation-updating')
+  try {
+    assert.equal(updating(p), false); mkdirSync(p.state, {recursive: true}); writeFileSync(mark, ''); assert.equal(updating(p), true)
+    await supervise(p); assert.equal(existsSync(p.logs), false, 'returned before it did anything')
+    const old = (Date.now() - 300000) / 1000; utimesSync(mark, old, old); assert.equal(updating(p), false)
+  } finally { rmSync(root, {recursive: true, force: true}) }
 })
