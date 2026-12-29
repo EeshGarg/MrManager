@@ -96,7 +96,8 @@ start is due, and `mr fed start` does it at once; afterwards `status` shows `las
 
 **Which code a member runs:** `mr fed install` records the commit of the checkout, and whether the installed files differ from it, in `build.json` in the installed
 folder. `mr fed status` shows `commit` and `dirty`; the node record carries both to every member. `version_warning` names the members when they run different
-code. Without git the commit is `null` (unknown), and so is the commit of a member installed before this was added; older members ignore the new fields.
+code. An installed folder, or a copy of one, can be installed again and keeps its commit only while its files are
+still exactly those that were installed; `build.json` holds a checksum of them. Without git and without that proof the commit is `null` (unknown), and so is the commit of a member installed before this was added; older members ignore the new fields.
 
 **Updating to a release:** `node mr.mjs fed sync` in a checkout of the shared branch `rapid-fire/integration/federation` compares the checkout and the running member
 with the newest release. It downloads the branch and its `fed-v*` tags but changes no file; `blocked` lists what stands in the way. With `--apply` it

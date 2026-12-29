@@ -65,6 +65,17 @@ async function team(builds, opts = {}) {
   return {nodes, own: i => (m => nodes[i].dispatch(i, m)), async end() { for (const n of Object.values(nodes)) await n.stop(); await sleep(50); rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }}
 }
 
+test('a copied folder keeps its commit only while its files are the ones that were installed', async () => {
+  const r = repos(), app = join(r.dir, 'app'), copy = join(r.dir, 'copy'), none = {commit: null, dirty: null}, note = d => JSON.parse(readFileSync(join(d, 'build.json'), 'utf8'))
+  try {
+    for (const f of PARTS) cpSync(join(r.mine, f), join(app, f), {recursive: true}); writeBuild(app, await buildOf(r.mine)); cpSync(app, copy, {recursive: true})
+    assert.deepEqual(await buildOf(copy), {commit: r.first, dirty: false})
+    writeFileSync(join(copy, 'lib', 'x.mjs'), 'changed'); assert.deepEqual(await buildOf(copy), none, 'a changed file'); cpSync(join(app, 'lib', 'x.mjs'), join(copy, 'lib', 'x.mjs')); assert.equal((await buildOf(copy)).commit, r.first)
+    writeFileSync(join(copy, 'lib', 'new.mjs'), ''); assert.deepEqual(await buildOf(copy), none, 'a file more'); rmSync(join(copy, 'lib', 'new.mjs')); rmSync(join(copy, 'council.mjs')); assert.deepEqual(await buildOf(copy), none, 'a file less')
+    const {files, ...older} = note(app); assert.ok(files); writeFileSync(join(app, 'build.json'), JSON.stringify(older)); assert.deepEqual(await buildOf(app), none, 'a note of an older version cannot be checked'); assert.equal(readBuild(app).commit, r.first, 'what is installed keeps saying what it is')
+  } finally { r.end() }
+})
+
 test('status and the node record show the commit; status warns while members differ; an older member counts as unknown', async () => {
   const t = await team({a: {commit: A, dirty: false, installed_at: 'x'}, b: {commit: B, dirty: false, installed_at: 'x'}})
   try {
