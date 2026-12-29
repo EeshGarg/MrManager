@@ -1,7 +1,7 @@
 // Federation members over real signed HTTP, including separate OS processes that are killed.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync, utimesSync} from 'node:fs'
+import {cpSync, mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync, readFileSync, existsSync, openSync, closeSync, utimesSync} from 'node:fs'
 import {createServer} from 'node:net'
 import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, daemonBridge, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
+import {congressGuard, daemonBridge, sourceCommit, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
@@ -415,6 +415,25 @@ test('an update waits for a folder in use; if it stays in use the old version re
     const go = swapDir(dest, next, {tries: 100, pause: 20}); await sleep(200); closeSync(fd); fd = null; await go; assert.equal(now(), 'new'); assert.equal(readFileSync(join(dest + '.previous', 'v'), 'utf8'), 'old')
     put(next, 'newer'); fd = openSync(join(next, 'v'), 'r'); await assert.rejects(swapDir(dest, next, {tries: 3, pause: 20})); assert.equal(now(), 'new', 'put back')
   } finally { if (fd !== null) closeSync(fd); rmSync(d, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+test('fed-update.ps1 keeps the limits of this machine and names the commit the member really runs', {skip: process.platform !== 'win32'}, async () => {
+  const d = mkdtempSync(join(tmpdir(), 'mr-fedps-')), repo = join(d, 'repo'), root = join(d, 'root'), g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...a], {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).trim()
+  // Git takes the public address from this local folder and may use no network.
+  const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', LOCALAPPDATA: join(d, 'local'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file:///' + repo.replaceAll('\\', '/') + '.insteadOf', GIT_CONFIG_VALUE_0: 'https://github.com/EeshGarg/MrManager.git'}
+  const p = resolvePaths(env), f = join(p.config, 'federation.json'), limits = {max_jobs: 3, max_class: 'L1', max_threads: 7, kinds: ['hash_tree']}, mr = (...a) => JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', ...a], {env, encoding: 'utf8', windowsHide: true}))
+  try {
+    mkdirSync(repo); for (const x of ['lib', 'mr.mjs', 'council.mjs', 'package.json']) cpSync(join(REPO, x), join(repo, x), {recursive: true})
+    assert.equal(sourceCommit(repo), null, 'no git, no claim'); g('init', '-q', '-b', 'rapid-fire/integration/federation'); g('add', '-A'); g('commit', '-q', '-m', 'x'); const head = g('rev-parse', 'HEAD')
+    assert.equal(sourceCommit(repo), head); writeFileSync(join(repo, 'lib', 'new.mjs'), ''); assert.equal(sourceCommit(repo), head + '-changed'); rmSync(join(repo, 'lib', 'new.mjs'))
+    mkdirSync(p.config, {recursive: true}); writeFileSync(f, JSON.stringify({id: 'solo', cluster: 'c', voters: ['solo'], congress: 'solo', port: await port(), limits})); writeSecret(p, 'federation-key', makeIdentity().priv, {env})
+    // The waiting task is answered here: the script asks before it opens anything, and the answer is no.
+    const said = join(d, 'out.txt'), run = before => { const fd = openSync(said, 'w'); try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', "function Read-Host { 'n' }; $exe = (Get-Command node.exe).Source; function node { if ($args[2] -eq 'inbox') { '[{\"key\":\"k\",\"from\":\"x\",\"text\":\"TASK t\"}]' } else { & $exe @args " + before + " } }; & '" + join(REPO, 'fed-update.ps1') + "'"], {env, windowsHide: true, timeout: 180000, stdio: ['ignore', fd, fd]}) } finally { closeSync(fd) } return readFileSync(said, 'utf8') }   // a file, not a pipe: the started member inherits it
+    const out = run('')
+    assert.deepEqual(JSON.parse(readFileSync(f, 'utf8')).limits, limits); assert.ok(out.includes('UPDATED: member solo runs commit ' + head), out); assert.equal(mr('status').commit, head)
+    writeFileSync(join(p.app, 'federation', 'COMMIT'), 'f'.repeat(40)); assert.equal(mr('status').commit, head, 'the running code, not the folder')
+    const wrong = run("| ForEach-Object { $_ -replace '" + head + "', '" + '0'.repeat(40) + "' }"); assert.match(wrong, /NOT CONFIRMED/); assert.ok(!wrong.includes('UPDATED'))
+  } finally { try { mr('stop'); await sleep(1500) } catch {} rmSync(d, {recursive: true, force: true, maxRetries: 20, retryDelay: 200}) }
 })
 
 test('during an update no supervisor starts the member; an abandoned mark expires', async () => {

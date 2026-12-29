@@ -69,7 +69,9 @@ also when ssh is still running but the link no longer works. `status` gives the 
 `mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`. `scheduler` is null while this member hears none, also on a learner.
 
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
-`TASK` and opens Claude Code on it only if the owner answers `y`.
+`TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
+`mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit. `mr fed status` shows that
+`commit` too: null for a member started from a checkout or installed from a folder without git, `-changed` at the end if the installed code differed from the commit.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for

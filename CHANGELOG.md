@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Fix (federation): `fed-update.ps1` keeps the machine's own limits (it reset `max_threads` and the job kinds) and reports `UPDATED` only when the running member itself names the downloaded commit. `mr fed status` shows `commit`. `mr fed limits` without options only shows the limits.
 - Fix (federation): `mr fed inbox --wait` no longer ends with an error when its member restarts, reads the member key once instead of starting PowerShell every 3 s, and leaves a message unread if the answer was lost on the way.
 - Fix (federation): a learner that no longer hears a scheduler reports none; before, `mr fed status` there went on naming the lost one.
 - Fix (federation): when the link to the CONGRESS host is down, `mr fed daemon` says so (`E_UNREACHABLE`) instead of reporting that the local member is not running.
