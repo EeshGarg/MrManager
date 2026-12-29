@@ -57,6 +57,9 @@ On each machine (same `--cluster`, `--voters`, `--congress` everywhere):
 On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself.
 `mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`.
 
+**Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
+`TASK` and opens Claude Code on it only if the owner answers `y`.
+
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 
 **A key for the link only:** `mr fed tunnel-key --listen 48751` prints one restricted `authorized_keys` line for the other machine. Use a different
