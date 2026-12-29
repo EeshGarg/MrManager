@@ -73,6 +73,10 @@ also when ssh is still running but the link no longer works. `status` gives the 
 `mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit. `mr fed status` shows that
 `commit` too: null for a member started from a checkout or installed from a folder without git, `-changed` at the end if the installed code differed from the commit.
 
+**A member that ends by itself** is started again after 2 s, then 4, 8 and at most 15 s while its runs stay shorter than a minute. A longer run starts again at
+2 s. Each restart is a `restarting` line in `federation.log` (`exit`, `ran_ms`, `short_runs`, `wait_ms`, `next`). During the wait `mr fed status` says when the next
+start is due, and `mr fed start` does it at once; afterwards `status` shows `last_restart` until the supervisor itself is started again.
+
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for
 the password of the member's account once and does not store it. The account also needs the right to log on as a batch job; the script reports when its test run

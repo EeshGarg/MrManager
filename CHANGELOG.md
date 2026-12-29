@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Change (federation): a member that ended by itself is back after at most 15 s (was 60 s), and a run of one minute (was five) resets the wait to 2 s. The log states how long it ran, how many short runs came in a row and when the next start is due; `mr fed status` says the same while the member is down and shows `last_restart` afterwards. A supervisor that was waiting no longer starts the old version during an update.
 - Fix (federation): `fed-update.ps1` keeps the machine's own limits (it reset `max_threads` and the job kinds) and reports `UPDATED` only when the running member itself names the downloaded commit. `mr fed status` shows `commit`. `mr fed limits` without options only shows the limits.
 - Fix (federation): `mr fed inbox --wait` no longer ends with an error when its member restarts, reads the member key once instead of starting PowerShell every 3 s, and leaves a message unread if the answer was lost on the way.
 - Fix (federation): a learner that no longer hears a scheduler reports none; before, `mr fed status` there went on naming the lost one.

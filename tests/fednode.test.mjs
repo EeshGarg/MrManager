@@ -9,7 +9,7 @@ import {tmpdir} from 'node:os'
 import {randomUUID} from 'node:crypto'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
-import {congressGuard, daemonBridge, sourceCommit, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
+import {congressGuard, daemonBridge, fed, sourceCommit, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
 import {readSecret, writeSecret} from '../lib/secrets.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import * as jobs from '../lib/fedjobs.mjs'
@@ -417,10 +417,32 @@ test('an update waits for a folder in use; if it stays in use the old version re
   } finally { if (fd !== null) closeSync(fd); rmSync(d, {recursive: true, force: true, maxRetries: 5}) }
 })
 
+test('a member that keeps ending is started again within 15 s, never faster than 2 s; log and status say so; no start during an update', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedrun-')), k = makeIdentity(), env = {MR_ROOT: root, MR_SECRET_BACKEND: 'file'}, p = resolvePaths(env)
+  const cfg = {id: 'solo', cluster: 'c', voters: ['solo'], congress: 'solo', port: await port()}, status = () => fed(p, 'status', [], {}, {source: REPO})
+  const old = process.env.MR_SECRET_BACKEND; process.env.MR_SECRET_BACKEND = 'file'
+  let clock = Date.now(), runs = 0, n = null; const waits = [], lengths = [10, 10, 10, 10, 10, 10, 61000, 10]
+  try {
+    mkdirSync(p.config, {recursive: true}); writeFileSync(join(p.config, 'federation.json'), JSON.stringify(cfg)); writeSecret(p, 'federation-key', k.priv, {env})
+    await supervise(p, {now: () => clock, pause: async ms => {
+      waits.push(ms)
+      if (waits.length === 5) await assert.rejects(status(), e => e.code === 'E_UNAVAILABLE' && /5 short runs in a row/.test(e.message) && /again in \d+ s/.test(e.message), 'says when it starts')
+    }, run: async () => {
+      if (runs < lengths.length) { clock += lengths[runs++]; return 3 }
+      n = await new FedNode({cfg, priv: k.priv, dir: join(root, 'n'), opts: {timing, ...roomy, log: () => {}}}).start()
+      const s = await status(); assert.equal(s.last_restart.exit, 3); assert.equal(s.last_restart.short_runs, 1); await n.stop(); n = null; return 0
+    }})
+    assert.deepEqual(waits, [2000, 4000, 8000, 15000, 15000, 15000, 2000, 4000])
+    const rows = readFileSync(join(p.logs, 'federation.log'), 'utf8').trim().split('\n').map(l => JSON.parse(l)); assert.equal(rows.length, 8)
+    assert.deepEqual(rows.map(r => r.short_runs), [1, 2, 3, 4, 5, 6, 0, 1]); assert.deepEqual(rows.map(r => r.ran_ms), lengths); assert.ok(rows.every(r => r.event === 'restarting' && r.exit === 3 && Date.parse(r.next) - Date.parse(r.at) === r.wait_ms))
+    let starts = 0; await supervise(p, {run: async () => { starts++; return 3 }, pause: async () => { mkdirSync(p.state, {recursive: true}); writeFileSync(join(p.state, 'federation-updating'), '') }}); assert.equal(starts, 1, 'the update starts the member itself')
+  } finally { if (old === undefined) delete process.env.MR_SECRET_BACKEND; else process.env.MR_SECRET_BACKEND = old; await n?.stop(); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
+})
+
 test('fed-update.ps1 keeps the limits of this machine and names the commit the member really runs', {skip: process.platform !== 'win32'}, async () => {
   const d = mkdtempSync(join(tmpdir(), 'mr-fedps-')), repo = join(d, 'repo'), root = join(d, 'root'), g = (...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@localhost', '-c', 'commit.gpgsign=false', ...a], {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']}).trim()
   // Git takes the public address from this local folder and may use no network.
-  const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', LOCALAPPDATA: join(d, 'local'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file:///' + repo.replaceAll('\\', '/') + '.insteadOf', GIT_CONFIG_VALUE_0: 'https://github.com/EeshGarg/MrManager.git'}
+  const env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file', LOCALAPPDATA: join(d, 'local'), GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'url.file:///' + repo.replaceAll('\\', '/') + '.insteadOf', GIT_CONFIG_VALUE_0: readFileSync(join(REPO, 'fed-update.ps1'), 'utf8').match(/repo = '([^']+)'/)[1]}
   const p = resolvePaths(env), f = join(p.config, 'federation.json'), limits = {max_jobs: 3, max_class: 'L1', max_threads: 7, kinds: ['hash_tree']}, mr = (...a) => JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', ...a], {env, encoding: 'utf8', windowsHide: true}))
   try {
     mkdirSync(repo); for (const x of ['lib', 'mr.mjs', 'council.mjs', 'package.json']) cpSync(join(REPO, x), join(repo, x), {recursive: true})
