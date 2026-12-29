@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- New (federation): `mr fed board` shows one row per member and link (status, since when, version, last contact, waiting messages, running work); `--watch` prints a row again only when it changed, with the time. Tests in `tests/fedview.test.mjs`.
+- New (federation): `mr fed doctor` checks links, scheduler, trust, voter flags, startup, disk, memory, clock difference and unanswered messages, and names a fix for each problem. It changes nothing. Members now also report when they started. Tests in `tests/fedview.test.mjs`.
 - Change (federation): a member that ended by itself is back after at most 15 s (was 60 s), and a run of one minute (was five) resets the wait to 2 s. The log states how long it ran, how many short runs came in a row and when the next start is due; `mr fed status` says the same while the member is down and shows `last_restart` afterwards. A supervisor that was waiting no longer starts the old version during an update.
 - Fix (federation): `fed-update.ps1` keeps the machine's own limits (it reset `max_threads` and the job kinds) and reports `UPDATED` only when the running member itself names the downloaded commit. `mr fed status` shows `commit`. `mr fed limits` without options only shows the limits.
 - Fix (federation): `mr fed inbox --wait` no longer ends with an error when its member restarts, reads the member key once instead of starting PowerShell every 3 s, and leaves a message unread if the answer was lost on the way.

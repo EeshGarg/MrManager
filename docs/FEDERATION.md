@@ -1,7 +1,8 @@
 # Federation: one management system on several machines
 
 Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.mjs` (ledger rules), `lib/fedraft.mjs` (consensus),
-`lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedreport.mjs` (hourly report), `lib/fedcli.mjs` (`mr fed`).
+`lib/fednode.mjs` (transport, executor, reports), `lib/fedjobs.mjs` (job kinds), `lib/fedfiles.mjs` (file transfer), `lib/fedreport.mjs` (hourly report),
+`lib/fedview.mjs` (board and doctor), `lib/fedcli.mjs` (`mr fed`).
 
 ## How it works
 
@@ -67,6 +68,15 @@ On each machine (same `--cluster`, `--voters`, `--congress` everywhere):
 On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself,
 also when ssh is still running but the link no longer works. `status` gives the reason under `peers.<node>.down`.
 `mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`. `scheduler` is null while this member hears none, also on a learner.
+
+**Seeing what is going on:** `mr fed board` prints a table with one row per member and per link of this machine: status, since when, version, last contact,
+waiting messages and running work. `mr fed board --watch` looks every 5 s and prints a row again only when it changed, with the time. For a member, "since" is
+its start while it is up and its last contact when it is not. What this machine cannot know, for example while it has no scheduler, is shown as `unknown`.
+It does not list links between two other machines.
+
+`mr fed doctor` checks this member and names a fix for each problem: links, scheduler, trust, voter flags, how the member was started and whether it comes back by
+itself, disk, memory, clock difference (right to about a second), unread and unanswered messages. Run it on each machine: it sees settings and startup only where it
+runs. Startup is checked on Windows only, and as far as the account may read it. Both commands only read. The doctor sends each trusted peer a signed ping, as members do anyway.
 
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
 `TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after

@@ -1,0 +1,144 @@
+// `mr fed board` and `mr fed doctor`: the table, the watch, every finding with its fix, and proof that neither changes anything.
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {execFile} from 'node:child_process'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync} from 'node:fs'
+import {createServer as httpServer} from 'node:http'
+import {createServer} from 'node:net'
+import {tmpdir} from 'node:os'
+import {join, resolve} from 'node:path'
+import {FedNode, configFile, identity, makeIdentity, publicOf, saveFed} from '../lib/fednode.mjs'
+import {board, boardRows, clockChecks, doctor, doctorText, linkChecks, messageChecks, resourceChecks, startChecks, startupProbe, trustChecks} from '../lib/fedview.mjs'
+import {resolvePaths} from '../lib/paths.mjs'
+
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+async function until(fn, what, ms = 30000) { const t = Date.now(); for (;;) { let v = null; try { v = await fn() } catch {} if (v) return v; if (Date.now() - t > ms) assert.fail('timed out: ' + what); await sleep(20) } }
+const port = () => new Promise(ok => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)) }) })
+const T = '2026-01-02T03:04:05', KEY = n => `msg.b.00000000-0000-0000-0000-00000000000${n}`
+const msg = (n, body = {}) => ({type: 'directive', key: KEY(n), node: 'a', t: 1, body: {to: 'b', text: 'x', receipt: true, ...body}})
+const receipt = (n, state) => ({type: 'directive', key: 'ack.b.' + KEY(n).slice(-36), node: 'b', t: 2, body: {m: KEY(n), state}})
+// a: this member and scheduler. b: linked. c: no link here, but it reports to the scheduler. d: gone.
+function snap() {
+  return {s: {id: 'a', version: '2', started: T, scheduling: true, scheduler: 'a', members: {voters: ['a', 'b', 'd'], learners: ['c']}, quorum: {need: 2, voters_connected: 2, automatic_failover: true}, log: {commit: 5}, outbox: 0, unanswered: [], running: [{id: 'l1', local: true, operation: null}],
+    nodes: {a: {version: '2', seen: 900000, running: 1}, b: {version: '1', seen: 890000, running: 3}, c: {version: '2', started: T, seen: 880000, running: 0}, d: {version: '1', seen: 100000, running: 0}},
+    peers: {b: {trusted: true, connected: true, since: T, last_contact: T}, c: {trusted: true, connected: false, last_contact: null, down: {state: 'never_connected', since: T, reason: null}}, d: {trusted: true, connected: false, last_contact: T, down: {state: 'down', since: T, reason: 'E_TIMEOUT'}}}},
+  records: [msg(1), msg(2, {ask: true}), receipt(2, 'read'), msg(3), receipt(3, 'read')], tasks: [{id: 't', kind: 'hash_tree', operation: 'photos', state: 'claimed', node: 'b'}, {id: 'u', kind: 'hash_tree', state: 'done', node: 'b'}]}
+}
+
+test('board: one row per member and link; what this member cannot know is unknown, not zero', () => {
+  const rows = Object.fromEntries(boardRows(snap()).map(r => [r.who, r])), at = '2026-01-02 03:04:05'
+  assert.deepEqual(Object.keys(rows), ['member a', 'member b', 'member c', 'member d', 'link a-b', 'link a-c', 'link a-d'])
+  assert.deepEqual(rows['member a'], {who: 'member a', status: 'up, scheduler', since: at, version: '2', 'last contact': 'this machine', 'waiting messages': 'none', 'running work': 'local job'})
+  assert.deepEqual(rows['member b'], {who: 'member b', status: 'up, voter', since: 'unknown', version: '1', 'last contact': 'now', 'waiting messages': '1 unread, 1 unanswered', 'running work': 'hash_tree (photos), 2 more'})
+  assert.equal(rows['member c'].status, 'up, no direct link, learner'); assert.equal(rows['member c']['last contact'], 'through the scheduler')
+  assert.equal(rows['member d'].status, 'no contact, voter'); assert.equal(rows['member d']['last contact'], at)
+  assert.deepEqual(['link a-b', 'link a-c', 'link a-d'].map(k => rows[k].status + ' ' + rows[k].since), ['connected ' + at, 'never connected ' + at, 'down ' + at])
+  const cut = snap(); cut.s.scheduling = false; cut.s.scheduler = null
+  const alone = Object.fromEntries(boardRows(cut).map(r => [r.who, r]))
+  assert.equal(alone['member a'].status, 'up, voter, no scheduler'); assert.equal(alone['member c'].status, 'no contact, learner', 'an old ledger copy proves nothing about c')
+  assert.equal(alone['member b']['running work'], 'unknown'); assert.equal(alone['member b']['waiting messages'], 'unknown')
+})
+
+test('board --watch prints a row again only when it changed, with the time, and fetches the ledger only when it moved', async () => {
+  let turn = 0; const lines = [], asked = [], cfg = {id: 'a', voters: ['a', 'b', 'd'], peers: {b: {}, c: {}, d: {}}}
+  const ask = async m => {
+    asked.push(turn + m.type); const x = snap()
+    if (turn === 1) x.s.peers.b.last_contact = '2026-01-02T03:04:10'                                                      // only time passed
+    if (turn === 2) x.s.peers.b = {trusted: true, connected: false, last_contact: T, down: {state: 'down', since: T, reason: 'E'}}
+    if (turn === 3) throw Object.assign(Error('x'), {code: 'E_UNAVAILABLE'})
+    return m.type === 'status' ? x.s : x[m.type]
+  }
+  const per = []
+  await board({ask, cfg, watch: true, print: l => lines.push(l), now: () => new Date(2026, 0, 2, 9, 0, turn), sleep: async () => { per.push(lines.splice(0)); turn++ }, over: () => { if (turn < 4) return false; per.push(lines.splice(0)); return true }})
+  assert.equal(per[0].length, 8); assert.match(per[0][0], /^time +who +status +since +version +last contact +waiting messages +running work$/); assert.match(per[0][1], /^09:00:00 {2}member a /)
+  assert.deepEqual(per[1], [])
+  assert.deepEqual(per[2].map(l => l.slice(0, 18).trim()), ['09:00:02  member b', '09:00:02  link a-b'])
+  assert.match(per[3][0], /member a +not running/); assert.match(per[3][1], /member b +unknown/); assert.ok(!per[3].some(l => /removed|link/.test(l)))
+  assert.deepEqual(per[4].map(l => l.slice(10, 18).trim()), ['member a', 'member b', 'member c', 'member d', 'link a-b'], 'the members are back and the restored link is shown; the other links did not change')
+  assert.deepEqual(asked.filter(x => /records|tasks/.test(x)), ['0records', '0tasks', '4records', '4tasks'])
+})
+
+const only = (list, state) => list.filter(x => x.state === state)
+test('doctor: links, trust, voter flags, clock and messages: each problem names its fix', () => {
+  const {s} = snap(), k = {key: 'K', url: 'http://127.0.0.1:1'}, cfg = {id: 'a', voters: ['a', 'b'], peers: {b: k, c: {...k, voter: true}, d: k}, tunnels: [{peer: 'd'}]}
+  const fixFor = (reason, extra = {}, clocks) => { const x = snap().s; Object.assign(x.peers.d.down, {reason}); Object.assign(x.peers.d, extra); return linkChecks(x, cfg, clocks).find(c => c.text.startsWith('no link to d')).fix }
+  assert.match(fixFor('last ssh exit: Permission denied (publickey)'), /tunnel-key/); assert.match(fixFor('Host key verification failed.'), /host key/)
+  assert.match(fixFor('ssh: connect to host x port 22: Connection timed out'), /is on, awake/); assert.match(fixFor('E_NO_FORWARD'), /link port/)
+  assert.match(fixFor('the reply is not signed by the expected node'), /mr fed key/); assert.match(fixFor('not trusted', {trusted: false}), /mr fed trust d/)
+  assert.match(fixFor('the reply is not signed by the expected node', {}, {d: {ms: 400000}}), /clock/)
+  assert.equal(doctorText([{check: 'links', state: 'ok', text: 'one\r\ntwo\x1b[2J'}]).split('\n').length, 3, 'a reason from ssh stays on one line')
+  const lost = snap().s; Object.assign(lost, {scheduling: false, scheduler: null})
+  assert.match(only(linkChecks(lost, cfg), 'problem').find(x => x.check === 'scheduler').text, /2 of 3 voters are connected here and 2 are needed/)
+
+  const trust = trustChecks(s, cfg, {c: {ok: false, refused: ['b']}})
+  assert.deepEqual(only(trust, 'problem').map(x => x.check + ': ' + x.text), ['voter flags: d is a voter but not marked as one here', 'voter flags: c is to become a voter, but not every voter accepts it yet: b'])
+  assert.equal(only(trustChecks(s, {...cfg, peers: {...cfg.peers, d: {...k, voter: true}}}, {c: {ok: true, refused: []}}), 'problem').length, 0)
+  assert.deepEqual(only(trustChecks(s, {...cfg, voters: ['a', 'b', 'd'], peers: {b: k, c: k, e: k}}), 'problem').map(x => x.text), ['d belongs to the federation but is not trusted here', 'e is trusted here but does not belong to the federation'])
+
+  assert.deepEqual(clockChecks(s, {b: {ms: 700}, c: {ms: -90000}, d: {ms: null}}).map(x => x.state), ['ok', 'problem', 'unknown'])
+  assert.match(clockChecks(s, {c: {ms: -90000}})[1].text, /c is 90 s behind/); assert.ok(clockChecks(s, null).every(x => x.state === 'unknown'), 'an older member cannot measure')
+
+  const sent = snap(); sent.s.unanswered = [{key: KEY(1), to: 'b', state: 'delivered', minutes: 25, cause: 'the machine has it; nobody there has read it'}, {key: KEY(4), to: 'd', state: 'sent', minutes: 30, cause: 'the machine is not connected'}]
+  const m = messageChecks(sent); assert.match(m[0].text, /b has not read a message from this machine for 25 min/); assert.match(m[0].fix, /on b .*mr fed inbox/); assert.match(m[1].fix, /link to d/)
+  const here = snap(); here.s.id = 'b'; here.s.peers = {}; assert.deepEqual(messageChecks(here).map(x => x.text), ['1 message for this machine not read', '1 question read here but not answered'])
+})
+
+test('doctor: how the member started, whether it comes back, disk and memory', () => {
+  const task = o => ({enabled: true, logon: 2, boot: true, repeats: true, result: 0x41301, ...o}), chain = (session, ...names) => names.map(name => ({name, session}))
+  const go = (p, key = 'dpapi-machine') => startChecks({task: null, run: false, chain: chain(0, 'node.exe', 'node.exe', 'svchost.exe'), ...p}, {key, running: true}).map(x => `${x.state} ${x.text}`)
+  let r = go({task: task()}); assert.match(r[0], /^ok started by the boot task; it is restarted/); assert.match(r[1], /^ok by itself when the computer starts, without a login, and a regular check/)
+  assert.match(go({task: task({result: 0x41303})})[1], /^ok .*not proved/); assert.match(go({task: task({result: -2147023781})})[1], /^problem .*0x8007045B/i)
+  assert.match(go({task: task({enabled: false})})[1], /^problem .*disabled/); assert.match(go({task: task({boot: false})})[1], /^problem .*does not start/); assert.match(go({task: task({logon: 3})})[1], /^problem/)
+  assert.match(go({task: task()}, 'dpapi')[1], /^problem .*opens only after sign-in/); assert.match(go({task: 'denied'})[1], /^unknown a boot task exists/); assert.match(go({task: 'failed'})[1], /^unknown Windows did not say/)
+  r = go({run: true, chain: chain(1, 'node.exe', 'node.exe', 'conhost.exe')}, 'dpapi'); assert.match(r[0], /^ok started at sign-in/); assert.match(r[1], /^ok when this account signs in, not before/)
+  assert.match(go({run: true})[1], /^problem only when its account signs in/); assert.match(go({})[1], /^problem nothing starts this member again/)
+  assert.match(go({chain: chain(0, 'node.exe', 'node.exe', 'cmd.exe', 'sshd.exe')})[0], /^ok started over an SSH session, and may end/)
+  assert.match(go({chain: chain(1, 'node.exe', 'powershell.exe')})[0], /^problem .*Nothing restarts it/); assert.match(go({chain: []})[0], /^unknown/)
+  assert.equal(startChecks(null, {})[0].state, 'unknown')
+
+  const G = 2 ** 30, res = resourceChecks({data: 2 * G, roots: [{alias: 'in', cls: 'L1', free: G, write: false, floor: 25 * G}, {alias: 'out', cls: 'L1', free: 24 * G, write: true, floor: 25 * G}, {alias: 'gone', cls: 'L1', free: null, floor: G}], mem: {total: 16 * G, free: 1 * G}})
+  assert.deepEqual(res.map(x => x.state), ['ok', 'ok', 'problem', 'problem', 'problem']); assert.match(res[2].text, /24.0 GiB free, less than 25.0/)
+  assert.equal(resourceChecks({data: 2 * G, roots: [], mem: {total: 16 * G, free: 3 * G}})[1].state, 'ok')
+})
+
+test('the Windows probe reads parents, a missing task and a missing login entry', {skip: process.platform !== 'win32'}, async () => {
+  const r = await startupProbe({task: 'MrManagerTestNoSuchTask', pid: process.pid})
+  assert.equal(r.task, null); assert.equal(r.run, false); assert.equal(r.chain[0].name, 'node.exe'); assert.ok(r.chain.length >= 2)
+})
+
+test('the commands against running members: real output, a wrong clock is found, and nothing is changed', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedview-')), env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file'}, paths = resolvePaths(env), before = process.env.MR_SECRET_BACKEND
+  const mr = (...a) => new Promise((ok, fail) => execFile(process.execPath, ['--disable-warning=ExperimentalWarning', resolve(import.meta.dirname, '..', 'mr.mjs'), 'fed', ...a], {env, windowsHide: true, timeout: 60000}, (e, out, er) => e ? fail(Error(e.message + er)) : ok(out)))
+  const wrong = httpServer((q, s) => { s.setHeader('date', new Date(Date.now() + 600000).toUTCString()); s.writeHead(401).end() })   // refuses, as a member whose clock is 10 minutes ahead does
+  const nodes = []
+  process.env.MR_SECRET_BACKEND = 'file'
+  try {
+    await new Promise(r => wrong.listen(0, '127.0.0.1', r))
+    const priv = identity(paths, {create: true}), b = makeIdentity(), pa = await port(), pb = await port(), base = {cluster: 'test', voters: ['a', 'b'], congress: 'a', limits: {max_jobs: 1, kinds: []}}
+    const cfg = {...base, id: 'a', port: pa, roots: {}, peers: {b: {key: b.pub, url: 'http://127.0.0.1:' + pb}, late: {key: makeIdentity().pub, url: 'http://127.0.0.1:' + wrong.address().port}}}
+    saveFed(paths, cfg); utimesSync(configFile(paths), new Date(Date.now() - 60000), new Date(Date.now() - 60000))
+    const off = await mr('board'); assert.match(off, /member a +not running/); assert.match(off, /member b +unknown/)
+    assert.match(await mr('doctor'), /PROBLEM +member +the member on this machine is not running\r?\n +Fix: here: mr fed start/)
+    const opts = {timing: {heartbeat: 100, electionMin: 1500, electionSpread: 500, standbyDelay: 300, proposeTimeout: 4000}, pollMs: 60, minuteMs: 600000, lostMs: 5000, logical: 8, load: 0, free: () => 64000, memTotal: 64000, log: () => {}}
+    mkdirSync(join(paths.data, 'federation'), {recursive: true})
+    nodes.push(await new FedNode({cfg, priv, dir: join(paths.data, 'federation'), opts}).start(), await new FedNode({cfg: {...base, id: 'b', port: pb, peers: {a: {key: publicOf(priv), url: 'http://127.0.0.1:' + pa}}}, priv: b.priv, dir: join(root, 'b'), opts}).start())
+    const [a, other] = nodes
+    await until(() => a.raft.leader && a.raft.state.nodes.a && a.raft.state.nodes.b && a.status().peers.b.connected, 'both members work')
+    await other.tell({type: 'directive', key: 'msg.a.00000000-0000-0000-0000-000000000001', cls: 'L1', body: {to: 'a', text: 'hello', receipt: true}})
+    await until(() => Object.values(a.raft.state.records).some(r => r.key.startsWith('ack.a.')) && !a.store.outboxCount() && a.raft.state.reports['portfolio/hourly']?.length === 2, 'delivery confirmed, start reports written')
+    await sleep(500)
+    const facts = () => JSON.stringify({ledger: nodes.map(n => [n.raft.state, n.raft.last, n.raft.term, n.store.get('read') ?? null, n.store.outboxCount(), n.running.size]), cfg: readFileSync(configFile(paths), 'utf8'), at: statSync(configFile(paths)).mtimeMs})
+    const was = facts(), table = await mr('board'), text = await mr('doctor')
+    assert.equal(facts(), was, 'neither command changed the ledger, the read marks, the outbox or the configuration')
+    assert.match(table, /member a +up, .*1 unread/); assert.match(table, /member b +up, /); assert.match(table, /link a-b +connected +\d{4}-/); assert.match(table, /link a-late +never connected/)
+    assert.match(text, /OK +clock +b: same time/); assert.match(text, /PROBLEM +clock +late is (599|600|601) s ahead/); assert.match(text, /1 message for this machine not read/); assert.match(text, /Nothing was changed\.\s*$/)
+    const list = await doctor({paths, cfg: {...cfg, roots: {}}, connect: () => { throw Error('damaged') }, version: '1', task: 'x'})
+    assert.match(list[0].text, /key cannot be read/); assert.ok(list.filter(x => x.state === 'problem').every(x => x.fix)); assert.match(doctorText(list), /Fix: restore the key file/)
+    utimesSync(configFile(paths), new Date(Date.now() + 5000), new Date(Date.now() + 5000))
+    assert.match(await mr('doctor'), /settings were changed after it started/)
+  } finally {
+    if (before === undefined) delete process.env.MR_SECRET_BACKEND; else process.env.MR_SECRET_BACKEND = before
+    for (const n of nodes) await n.stop()
+    wrong.closeAllConnections(); wrong.close(); await sleep(50); rmSync(root, {recursive: true, force: true, maxRetries: 5})
+  }
+})
