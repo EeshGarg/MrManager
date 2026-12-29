@@ -141,6 +141,16 @@ test('membership grows one voter at a time: a third machine joins as learner, is
   } finally { c.end() }
 })
 
+test('a learner that no longer hears a scheduler names none, and follows the next one', async () => {
+  const c = cluster(['a', 'b', 'z'], {voters: ['a', 'b']})
+  try {
+    await until(() => c.leader(), 'scheduler'); const z = c.nodes.z
+    await c.propose({op: 'members', members: {voters: ['a', 'b'], learners: ['z']}}); await until(() => z.leader && z.leader === c.leader()?.id, 'learner follows')
+    c.isolate('z'); await until(() => z.leader === null, 'names no scheduler any more', 5000); assert.equal(z.role, 'follower')
+    c.heal(); await until(() => c.leader() && z.leader === c.leader().id, 'found again'); assert.equal(z.isVoter(), false)
+  } finally { c.end() }
+})
+
 test('only voters may elect or replicate; an approved peer still reaches a node whose member list is old', () => {
   const dir = mkdtempSync(join(tmpdir(), 'mr-fedvote-')), store = new RaftStore(join(dir, 'a.sqlite'))
   const n = new Raft({id: 'a', voters: ['a', 'b'], store, timing: T, send: async () => { throw Error('down') }, mayVote: p => p === 'new'})

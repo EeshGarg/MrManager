@@ -6,6 +6,7 @@ import {createServer} from 'node:net'
 import {execFileSync, spawn} from 'node:child_process'
 import {request} from 'node:http'
 import {tmpdir} from 'node:os'
+import {randomUUID} from 'node:crypto'
 import {join, resolve} from 'node:path'
 import {FedNode, genesis, identity, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
 import {congressGuard, daemonBridge, supervise, swapDir, tunnel, tunnelArgs, updating} from '../lib/fedcli.mjs'
@@ -258,6 +259,8 @@ test('governing daemon through the federation: only allowed projects, project ri
     await assert.rejects(t.nodes.a.call('b', {type: 'daemon', op: 'council', project: 'p1'}), {code: 'E_UNAVAILABLE'}, 'one CONGRESS')
     await assert.rejects(t.nodes.a.dispatch('b', {type: 'daemon_call', op: 'council', project: 'p1'}), {code: 'E_FORBIDDEN'})
     assert.equal(seen.some(x => x[1] === 'boss'), false)
+    await t.halt('a')
+    await assert.rejects(own('p1', 'council'), {code: 'E_UNREACHABLE'}, 'a dead link to the host is not reported as a stopped local member')
   } finally { await t.end(); rmSync(p.root ?? join(p.config, '..'), {recursive: true, force: true}) }
 })
 
@@ -317,6 +320,26 @@ test('one supervisor per member: a second one ends at once', async () => {
     assert.equal(await new Promise(r => c.once('exit', r)), 0); clearTimeout(t)
     await assert.rejects(n.dispatch('b', {type: 'daemon', op: 'council'}, n.born - 1), {code: 'E_BUSY'}, 'no replay after a restart')
   } finally { await n.stop(); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
+})
+
+test('inbox --wait survives a restart of its member and unlocks the key only once', async () => {
+  const t = await team(['a', 'b'], {opts: {messages: {remindMs: 60000}}}), root = join(t.dir, 'cli'), env = {...process.env, MR_ROOT: root, MR_SECRET_BACKEND: 'file'}, p = resolvePaths(env)
+  let c
+  try {
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
+    mkdirSync(p.config, {recursive: true}); writeFileSync(join(p.config, 'federation.json'), JSON.stringify(t.nodes.a.cfg)); writeSecret(p, 'federation-key', t.nodes.a.priv, {env})
+    let polls = 0; const count = () => { const d = t.nodes.a.dispatch.bind(t.nodes.a); t.nodes.a.dispatch = (f, m, ...r) => { if (m.type === 'inbox') polls++; return d(f, m, ...r) } }
+    count()
+    c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', 'inbox', '--wait', '60'], {env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true})
+    let out = '', errors = '', code; c.stdout.on('data', d => { out += d }); c.stderr.on('data', d => { errors += d }); const ended = new Promise(r => c.once('exit', x => r(code = x)))
+    await until(() => polls, 'the first poll')
+    rmSync(join(p.credentials, 'federation-key.secret'))   // reading it again would start PowerShell every 3 s on Windows
+    await t.halt('a'); await sleep(4000); assert.equal(code, undefined, 'still waiting while the member is away: ' + errors)
+    await t.boot('a'); count(); await until(() => t.nodes.a.raft.leader && t.nodes.b.raft.leader, 'scheduler after the restart')
+    const key = 'msg.a.' + randomUUID()
+    await t.nodes.b.dispatch('b', {type: 'tell', record: {type: 'directive', key, cls: 'L1', body: {to: 'a', text: 'hello', receipt: true}}})
+    assert.equal(await ended, 0, errors); assert.ok(out.includes(key)); assert.equal(t.nodes.a.inbox({unread: true}).length, 0, 'marked as read')
+  } finally { c?.kill('SIGKILL'); await t.end() }
 })
 
 test('tunnel arguments: both directions on loopback, no option injection, host key must be known', () => {
