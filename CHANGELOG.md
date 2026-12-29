@@ -8,6 +8,7 @@
 - Fix (federation): a member installed from a copied folder takes over the recorded commit only if the files are still the ones it was recorded for. Otherwise the commit is unknown.
 - Fix (federation): `mr fed doctor` measures a peer's clock from its signed reply. A time from an answer without a signature is shown as not confirmed. Tests in `tests/fedview.test.mjs`.
 - Fix (federation): `mr fed doctor` looks at what the boot task or the sign-in entry starts. One that starts another folder, or a Node that is gone, is a problem and no longer "OK".
+- Federation: when the update lock is held, `mr fed sync` names the task that holds it and how its owner frees it, also when the lock was asked for and never taken.
 
 ## 0.19.0 - 2026-12-29
 - Fix (federation, stalled and slow links): one unanswered request no longer blocks the heartbeats and entries behind it, so the scheduler keeps its role through a lost or slow request; a failed election is retried in seconds. A follower on a link slower than the heartbeat now gets the snapshot it needs, and a snapshot is never sent where installing it would drop entries that follower has confirmed. Tests in `tests/fedraft.test.mjs` and `tests/fednode.test.mjs`.

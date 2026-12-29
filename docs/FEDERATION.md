@@ -117,6 +117,8 @@ fast-forwards the checkout, installs the release and starts the member; how the 
   scheduler during the restart. Before updating a voter, look at `quorum` in `mr fed status` on the other voters too.
 - One member updates at a time. The updating member holds one task of kind `member_update` in the ledger, with a 15 minute lease that ends by itself if the command is
   interrupted. `mr fed install` does not take this lock.
+  Any trusted member can take the lock and keep renewing it, by a fault or on purpose. That only delays updates: it changes no member and stops no other work. The refusal names the
+  task; the owner of the scheduler frees the lock there with `mr fed cancel <task>`. If that member takes it again, stop that member.
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
   checkout are put back and the command ends with `E_ROLLED_BACK`. A new member that hangs is ended for that; no other process is. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
 - If the command itself is cut off (killed, power cut), the open update stays recorded in `federation-pending.json` in the state folder. The next `mr fed start`, `sync --apply` or start of the

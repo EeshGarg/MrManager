@@ -157,7 +157,7 @@ test('sync refuses running work, no quorum and another updating member', async (
   assert.deepEqual(codes(), []); assert.deepEqual(codes({running: [{id: 'x'}]}), ['E_BUSY']); assert.deepEqual(codes({scheduling: false}), ['E_NO_QUORUM']); assert.deepEqual(codes({quorum: {need: 2, voters_connected: 1}}), ['E_NO_QUORUM'])
   assert.deepEqual(codes({quorum: {need: 2, voters_connected: 2}}), ['E_NO_QUORUM'], 'its restart would stop the scheduler'); assert.deepEqual(codes({id: 'l', quorum: {need: 2, voters_connected: 2}}), [], 'a learner is not needed for the majority')
   assert.deepEqual(codes({members: {voters: ['a', 'b'], learners: []}, quorum: {need: 2, voters_connected: 2}}), [], 'two voters: a short pause cannot be avoided')
-  assert.deepEqual(codes({}, [{kind: 'member_update', state: 'claimed', node: 'b'}]), ['E_BUSY']); assert.deepEqual(codes({commit: undefined}), []); const old = s(); delete old.commit; assert.equal(clusterBlocks(old, [])[0].code, 'E_UNSUPPORTED')
+  assert.deepEqual(codes({}, [{kind: 'member_update', key: 'member_update', state: 'claimed', node: 'b'}]), ['E_BUSY']); assert.deepEqual(codes({commit: undefined}), []); const old = s(); delete old.commit; assert.equal(clusterBlocks(old, [])[0].code, 'E_UNSUPPORTED')
 })
 
 test('one member updates at a time; the lock survives the polling of its own member; a held member starts nothing', async () => {
@@ -167,7 +167,13 @@ test('one member updates at a time; the lock survives the polling of its own mem
     const both = await Promise.allSettled([lock(as('a')), lock(as('b'))]), won = both.findIndex(x => x.status === 'fulfilled')
     assert.equal(both.filter(x => x.status === 'fulfilled').length, 1); assert.equal(both[1 - won].reason.code, 'E_BUSY')
     await sleep(600); assert.deepEqual(holder(), ['ab'[won]], 'not returned as a leftover of a restart'); await assert.rejects(lock(as('ab'[won])), {code: 'E_BUSY'}, 'not twice on one machine either')
+    // Held for good by a member that never updates: the message names the task, and cancelling it on the scheduler frees the lock.
+    const id = Object.values(t.nodes.a.raft.state.tasks).find(x => x.kind === 'member_update' && x.state === 'claimed').id; assert.ok(both[1 - won].reason.message.includes('mr fed cancel ' + id), both[1 - won].reason.message)
     assert.equal((await both[won].value(true)).ok, true); const next = await lock(as('ab'[1 - won])); assert.equal((await next(false)).state, 'failed')
+    const on = Object.values(t.nodes).find(n => n.raft.role === 'leader').cfg.id, off = on === 'a' ? 'b' : 'a'
+    await as(off)({op: 'submit', task: {id: 'grab', kind: 'member_update', key: 'member_update', cls: 'L1', params: {}, target: off}}); await assert.rejects(lock(as(on)), {code: 'E_BUSY', message: /mr fed cancel grab$/})
+    const seen = clusterBlocks({...t.nodes[on].status(), running: []}, await t.own(on)({type: 'tasks'})).find(b => b.lock); assert.match(seen.why, new RegExp('^' + off + ' has asked for the update lock .*mr fed cancel grab$'))
+    assert.equal((await as(on)({op: 'cancel', task: 'grab'})).ok, true); assert.equal((await (await lock(as(on)))(true)).ok, true)
     const task = id => t.nodes.a.propose({op: 'submit', task: {id, kind: 'k', cls: 'L1', params: {}, target: 'a'}})
     assert.equal((await t.own('a')({type: 'hold', ms: 60000})).busy, false); await task('w'); await sleep(600); assert.equal(t.nodes.a.raft.state.tasks.w.state, 'queued')
     await t.own('a')({type: 'hold', ms: 0}); await until(() => t.nodes.a.raft.state.tasks.w.state === 'done', 'works again')
