@@ -63,6 +63,7 @@ On the machine that can log in to the other over SSH, before `install`: `mr fed 
 `TASK` and opens Claude Code on it only if the owner answers `y`.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
+If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once as any administrator of the machine.
 
 **A key for the link only:** `mr fed tunnel-key --listen 48751` prints one restricted `authorized_keys` line for the other machine. Use a different
 port for each pair of machines. With three voters every pair needs its own link: a link relayed through a third machine is lost with that machine.

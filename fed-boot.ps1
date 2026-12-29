@@ -1,0 +1,28 @@
+# Run once in an ADMINISTRATOR PowerShell on a machine nobody logs in to. It makes the already installed federation member start at boot under
+# the account that installed it (found by itself), with no stored password and no administrator rights. Undo:
+#   Unregister-ScheduledTask MrManagerFederation
+# With $env:MRFED_DRY = '1' it only shows what it would do. See docs/FEDERATION.md.
+$name = 'MrManagerFederation'
+$found = @(Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' | ForEach-Object {
+  $dir = $_.GetValue('ProfileImagePath'); $sid = $_.PSChildName; $mr = "$dir\AppData\Local\Programs\MrManager\federation\mr.mjs"
+  $key = "$dir\AppData\Roaming\MrManager\federation.json"
+  if ($sid -like 'S-1-5-21-*' -and (Test-Path -LiteralPath $mr -ErrorAction SilentlyContinue)) { [pscustomobject]@{sid = $sid; dir = $dir; mr = $mr; cfg = $key} }
+})
+if ($found.Count -ne 1) { Write-Host "STOPPED: expected one installed member on this machine, found $($found.Count). Is this an administrator window?" -ForegroundColor Red; return }
+$m = $found[0]
+$user = ([Security.Principal.SecurityIdentifier]$m.sid).Translate([Security.Principal.NTAccount]).Value
+$node = @("$env:ProgramFiles\nodejs\node.exe") + @(Get-ChildItem "$($m.dir)\AppData\Local" -Filter node.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | ForEach-Object FullName) + @(Get-Command node.exe -ErrorAction SilentlyContinue | ForEach-Object Source) |
+  Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Where-Object { $v = [version]((& $_ --version) -replace '^v', ''); $v -ge [version]'22.13.0' } | Select-Object -First 1
+if (-not $node) { Write-Host 'STOPPED: no Node 22.13 or later found.' -ForegroundColor Red; return }
+$port = 48750; try { $p = (Get-Content -LiteralPath $m.cfg -Raw | ConvertFrom-Json).port; if ($p) { $port = $p } } catch {}
+Write-Host "account: $user`nnode:    $node`nmember:  $($m.mr)`nport:    $port"
+if ($env:MRFED_DRY) { return }
+try {
+  $a = New-ScheduledTaskAction -Execute $node -Argument "--disable-warning=ExperimentalWarning `"$($m.mr)`" fed supervise"
+  $s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1)
+  $u = New-ScheduledTaskPrincipal -UserId $user -LogonType S4U -RunLevel Limited
+  Register-ScheduledTask -TaskName $name -Action $a -Trigger (New-ScheduledTaskTrigger -AtStartup) -Principal $u -Settings $s -Force -ErrorAction Stop | Out-Null
+  Start-ScheduledTask -TaskName $name -ErrorAction Stop
+} catch { Write-Host "STOPPED: Windows refused the task: $($_.Exception.Message)" -ForegroundColor Red; return }
+for ($i = 0; $i -lt 30; $i++) { Start-Sleep 1; if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { Write-Host 'DONE: the member runs and will start at every boot.' -ForegroundColor Green; return } }
+Write-Host ('NOT RUNNING: the task exists, but the member did not start. Task result: 0x{0:X}' -f (Get-ScheduledTaskInfo $name).LastTaskResult) -ForegroundColor Red
