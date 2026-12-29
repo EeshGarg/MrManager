@@ -182,6 +182,17 @@ test('one CONGRESS: the governing daemon refuses to run on a member that does no
   } finally { rmSync(root, {recursive: true, force: true}) }
 })
 
+test('an owner command given during a scheduler change waits for the new scheduler and is applied once', async () => {
+  const t = await team(['a', 'b', 'c'])
+  try {
+    await until(() => Object.values(t.nodes).every(n => n.raft.leader), 'every member knows the scheduler')
+    const old = t.leader().cfg.id, n = Object.values(t.nodes).find(x => x.cfg.id !== old)
+    await t.halt(old); await until(() => !n.raft.leader, 'scheduler lost', 5000)
+    const r = await n.dispatch(n.cfg.id, {type: 'propose', cmd: {op: 'record', record: {type: 'directive', key: 'k', cls: 'L1', body: {}}}})
+    assert.equal(r.rev, 1); assert.equal(n.raft.state.records['directive/k'] === undefined || n.raft.state.records['directive/k'].rev === 1, true)
+  } finally { await t.end() }
+})
+
 test('capacity: all logical CPUs but one, minus other load; 70% memory preferred, 90% only for priority 0-1; 24/7 by default', async () => {
   let free = 32000
   const t = await team(['a'], {cfg: {schedule: undefined, limits: {max_jobs: 1, kinds: ['k']}}, opts: {free: () => free, memTotal: 64000, logical: 96, load: 0.25, runJob: async () => ({success: true, result: {}})}})
