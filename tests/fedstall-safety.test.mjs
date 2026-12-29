@@ -46,7 +46,8 @@ async function cluster(ids, {voters = ids, timing = {}, old = [], rpc = 200, fat
     if (top.idx && voters.filter(v => nodes[v] && holds(nodes[v], top.idx, top.term)).length <= Math.floor(voters.length / 2)) bad.push(`committed entry ${top.idx} is not stored by a majority`)
   }
   for (const id of ids) {
-    const {Raft, RaftStore} = old.includes(id) ? await liveVersion(dir) : now, store = new RaftStore(join(dir, id + '.sqlite')), set = store.set.bind(store)
+    const {Raft, RaftStore} = old.includes(id) ? await liveVersion(dir) : now, store = new RaftStore(join(dir, id + '.sqlite')), set = store.set.bind(store), snapshot = store.snapshot.bind(store)
+    store.snapshot = (...a) => { if (nodes[id]) c.check(); return snapshot(...a) }   // look at the entries before they are compacted away
     store.set = (k, v) => {
       set(k, v); if (k !== 'hard' || !v.votedFor) return
       const was = (votes[v.term] ??= {})[id]; if (was && was !== v.votedFor) bad.push(`${id} voted twice in term ${v.term}`); votes[v.term][id] = v.votedFor
