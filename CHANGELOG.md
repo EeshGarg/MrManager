@@ -1,6 +1,7 @@
 # Changelog
 
-## Unreleased
+## 0.19.0 - 2026-12-29
+- Docs: `docs/HOURLY-RELEASES.md` says how the hourly releases of the federation are made, installed and rolled back.
 - New (federation): `mr fed sync` compares this checkout and the running member with the newest signed-off release tag (`fed-vX.Y.Z`) of the shared branch; `--apply` fast-forwards, installs it, verifies the running commit and goes back to the previous version if that fails. One member at a time. It refuses local changes, anything that is not a fast-forward, untagged commits, running work and a cluster without quorum. Tests in `tests/fedsync.test.mjs`.
 - New (federation): `mr fed install` records the installed commit; `mr fed status` and the node record show it, and `version_warning` says when members run different code.
 - New (federation): `mr fed board` shows one row per member and link (status, since when, version, last contact, waiting messages, running work); `--watch` prints a row again only when it changed, with the time. Tests in `tests/fedview.test.mjs`.

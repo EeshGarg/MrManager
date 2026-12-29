@@ -137,7 +137,7 @@ test('sandboxed install, registration, MCP, live council, transfers, restart, un
   let mcpProc = null
   try {
     const ins = mr(root, 'install')
-    assert.equal(ins.installed, '0.18.9', JSON.stringify(ins))
+    assert.equal(ins.installed, '0.19.0', JSON.stringify(ins))
     // Readiness, not a point-in-time read: install reports whether the daemon answered within its start window and
     // discovery.json is published by the daemon itself after it listens (see docs/KNOWN-ISSUES.md). Bounded wait.
     let disc

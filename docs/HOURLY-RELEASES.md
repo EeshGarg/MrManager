@@ -1,0 +1,46 @@
+# Hourly releases of the federation
+
+How the owner and the sessions on the three machines ship one version together. This is a working agreement. The code enforces only what is marked
+**checked** below; nothing makes, installs or schedules a release by itself. Details of the commands: [FEDERATION.md](FEDERATION.md).
+
+## What goes in
+
+- The target for one hour is 5 features and 5 quality-of-life changes, shared between the owner's requests and the sessions of the three machines.
+- The target is not a quota. An item ships only when it is finished. Unfinished work waits for a later hour, and an hour without finished work ships nothing.
+  Never split, rename or invent an item to reach the number.
+- Each item has one owner (a person or one machine's session) and one branch, started from the newest commit of the shared branch. Agree on both with
+  `mr fed tell` before starting, so that two machines do not build the same thing.
+
+## When an item is ready
+
+1. It has a focused test that fails without the change, a `CHANGELOG.md` line, and documentation of what it does now.
+2. Another machine than the one that wrote it has reviewed the commit that ships. A changed commit needs a new review.
+3. New versions must work beside the version the other members still run, because members are updated one after another.
+
+## Making the release
+
+1. Merge the ready branches into one release branch and keep both sides' intent in a conflict. Leave out what is not ready and say so in the release message.
+2. Set the version in `lib/paths.mjs`, `package.json` and `test.mjs`, and date the heading in `CHANGELOG.md`.
+3. Run the full suite (`npm test`). A failure stops the release until it is explained and fixed.
+4. After review, fast-forward the shared branch and push an annotated tag `fed-vX.Y.Z` whose message ends with a `Signed-off-by:` line.
+
+## Installing it
+
+Update one machine at a time, in this order: machines that are not the scheduler, then the scheduler.
+
+1. `mr fed status`: `quorum.voters_connected` must equal the number of voters, and `scheduler` must name a member.
+2. In a checkout of the shared branch: `node mr.mjs fed sync`, then `node mr.mjs fed sync --apply`. **Checked:** one member at a time, quorum before the
+   update, the running commit and contact with the scheduler after it.
+3. `mr fed status` again on another machine: all voters connected, one scheduler. Only then start with the next machine. If this is not so, stop and repair it first.
+
+A member older than 0.19.0 has no `sync`: install that first version with `fed-update.ps1`. It does not take the update lock, so do the checks by hand.
+
+## Rolling back
+
+- `sync --apply` puts back the previous version and the checkout by itself when the new member does not run or does not reach the scheduler (`E_ROLLED_BACK`).
+- When the fault shows later, on one machine at a time: check out the last good tag in a separate folder (`git worktree add <folder> <tag>`) and run
+  `node mr.mjs fed install --keep-autostart` there. Configuration, key, limits and ledger stay. For a version before 0.19.0 the option does not exist: use
+  `mr fed install`, and on a machine with a boot task check afterwards that the task is still there.
+- Do not run `sync --apply` afterwards: it would install the same release again, because it always takes the highest tag. Revert the fault on the shared
+  branch and release it under a higher version. Never move or reuse a tag; members refuse a moved one.
+- Tell the other machines (`mr fed tell all --text ...`) what was rolled back and why.
