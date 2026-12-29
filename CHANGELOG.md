@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- New (federation, opt-in, off until `mr fed init`): machines join one management system with a replicated task ledger, atomic claims, renewable fenced leases, an elected global scheduler, a durable outbox for work done while disconnected, node, repository, directive and per-minute operation records, and three fixed job kinds (`hash_tree`, `verify_tree`, `compress_tree`). `mr daemon` refuses to run on a member that does not host CONGRESS. Automatic failover needs three voters; with two, losing one stops global scheduling. See docs/FEDERATION.md. Tests in `tests/fedraft.test.mjs` and `tests/fednode.test.mjs`.
+
 ## 0.18.9 - 2026-12-28
 - Fix (client): every request to the daemon now uses its own connection (CLI/MCP client and keeper). A caller that blocked for seconds between requests (git, DPAPI through PowerShell) could reuse a pooled socket the daemon had already closed as idle, and the request failed as "daemon not reachable" (ECONNRESET).
 - Change (slow hosts): `register` may now take up to 60 s before the client gives up (was 10 s); the daemon runs several git processes for it. A started daemon that is still running may take up to 60 s to answer before `daemon start` reports failure (was about 10 s); a daemon that exits is still reported as soon as it exits.

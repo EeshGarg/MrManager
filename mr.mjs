@@ -58,6 +58,7 @@ const HELP = `Mr. Manager ${VERSION} (protocol ${PROTOCOL})
    mr briefing | blockers | work_enqueue|work_claim|work_list|... '<json>'     (resumable work queue; advisory)
   mr keeper run --root DIR | status | autostart --root DIR [--apply]     (enrollment keeper; opt-in per repository)
   mr fleet-monitor [--interval 60] [--once] [--plain]     (read-only live fleet dashboard for your own console; one status probe per refresh)
+  mr fed help                                    federation member on this machine: shared scheduler, ledger and jobs (docs/FEDERATION.md)
   mr fleet-run --worker W --root REPO --job smoke|demo|install|test|build|validate|check     (owner only, CLI only: gates, send, run, ledger row)
   mr local-run [--kind test|build|check|validate|smoke|demo|install] [--root DIR] [--label LABEL] [--json] -- <program> [args...]
       (owner only, CLI only: runs the program here without a shell, inherits output, exits with its code, gates on the coordinator memory limit, records one local ledger row; name npm.cmd, not npm)
@@ -116,12 +117,14 @@ async function main() {
   }
   if (cmd === 'daemon') {
     const sub = rest[0] ?? 'status'
+    if (sub === 'run' || sub === 'start' || sub === 'restart') (await import('./lib/fedcli.mjs')).congressGuard(paths)
     if (sub === 'run') { const {serve} = await import('./lib/daemon.mjs'); return serve(paths) }
     if (sub === 'start') return print(await startDaemon(paths))
     if (sub === 'stop') return print(await stopDaemon(paths))
     if (sub === 'restart') { await stopDaemon(paths); return print(await startDaemon(paths)) }
     return print({running: !!(await ping(paths)), version: (await ping(paths))?.version ?? null})
   }
+  if (cmd === 'fed') { const {fed} = await import('./lib/fedcli.mjs'); const r = await fed(paths, rest[0], rest.slice(1), flags, {source: import.meta.dirname}); if (r !== undefined && !['run', 'supervise'].includes(rest[0])) print(r); return }
   if (cmd === 'fleet-monitor') {
     const F = await import('./lib/fleetmonitor.mjs')
     const ac = new AbortController()

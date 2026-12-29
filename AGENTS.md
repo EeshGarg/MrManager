@@ -122,8 +122,10 @@ Never treat one state as proof of another. Report each separately:
 - This development repository takes part in governance as an ordinary registered project, through one designated
   representative session. Its proposals, votes, requests and returns of unused capacity are genuine and
   evidence-based.
-- G16 is the sole authoritative coordinator. Worker-mode instances on other machines (when deployed) are
-  executors only: no competing legislature and no duplicate provider accounting.
+- One CONGRESS (owner-directed 2026-12-29, replacing "G16 is the sole authoritative coordinator"): G16 alone hosts the
+  council and legislature and does provider accounting. Machines are equal members of the federation
+  ([docs/FEDERATION.md](docs/FEDERATION.md)); the global scheduler is whichever voter the majority elects. A member that
+  does not host CONGRESS never runs the governing daemon (`mr daemon` refuses).
 
 ### Standing roles (responsibilities, not permanently running sessions)
 

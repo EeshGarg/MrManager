@@ -1,0 +1,189 @@
+// Federation members over real signed HTTP, including separate OS processes that are killed.
+import {test} from 'node:test'
+import assert from 'node:assert/strict'
+import {mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync} from 'node:fs'
+import {createServer} from 'node:net'
+import {spawn} from 'node:child_process'
+import {request} from 'node:http'
+import {tmpdir} from 'node:os'
+import {join, resolve} from 'node:path'
+import {FedNode, genesis, makeIdentity, signedCall, validateConfig} from '../lib/fednode.mjs'
+import {congressGuard, tunnelArgs} from '../lib/fedcli.mjs'
+import {writeSecret} from '../lib/secrets.mjs'
+import {resolvePaths} from '../lib/paths.mjs'
+import * as jobs from '../lib/fedjobs.mjs'
+
+const REPO = resolve(import.meta.dirname, '..')
+const timing = {heartbeat: 50, electionMin: 400, electionSpread: 300, standbyDelay: 200, proposeTimeout: 4000}
+const sleep = ms => new Promise(r => setTimeout(r, ms))
+async function until(fn, what, ms = 30000) { const t = Date.now(); for (;;) { let v = null; try { v = await fn() } catch {} if (v) return v; if (Date.now() - t > ms) assert.fail('timed out: ' + what); await sleep(20) } }
+const port = () => new Promise(ok => { const s = createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)) }) })
+const roomy = {free: () => 64000, memTotal: 64000}
+
+async function team(ids, {voters = ids, opts = {}, cfg = {}} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fednode-')), keys = {}, ports = {}, nodes = {}
+  for (const i of ids) { keys[i] = makeIdentity(); ports[i] = await port() }
+  const conf = i => ({id: i, cluster: 'test', voters, congress: voters[0], port: ports[i], schedule: {always: true}, limits: {max_jobs: 2, max_threads: 2, max_class: 'L1', kinds: ['k', ...jobs.KINDS]},
+    peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: 'http://127.0.0.1:' + ports[x]}])), ...cfg})
+  const logs = []
+  const boot = async i => (nodes[i] = await new FedNode({cfg: conf(i), priv: keys[i].priv, dir: join(dir, i), opts: {timing, pollMs: 60, minuteMs: 200, lostMs: 1500, ttl: 1500, rpcTimeout: 1500, ...roomy, log: o => logs.push(o), ...opts}}).start())
+  for (const i of ids) await boot(i)
+  return {dir, keys, ports, nodes, logs, conf, boot, leader: () => Object.values(nodes).find(n => n.raft.role === 'leader'),
+    async halt(i) { const n = nodes[i]; delete nodes[i]; await n.stop() },
+    async end() { for (const n of Object.values(nodes)) await n.stop(); await sleep(50); rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }}
+}
+const submit = (n, id, o = {}) => n.propose({op: 'submit', task: {id, kind: 'k', cls: 'L1', params: {}, ...o}})
+
+test('two members share work: every task runs exactly once, both directions are connected, reports replicate', async () => {
+  const ran = []
+  const t = await team(['a', 'b'], {opts: {runJob: async (x, o) => { ran.push(x.id); for (let i = 1; i <= 4; i++) { await sleep(70); o.onProgress({done: i, total: 4}) } return {success: true, result: {n: 1}} }}})
+  try {
+    await until(() => t.leader(), 'scheduler')
+    for (let i = 0; i < 8; i++) await submit(t.nodes[i % 2 ? 'a' : 'b'], 't' + i, {operation: 'op-x'})
+    await until(() => Object.values(t.nodes.b.raft.state.tasks).filter(x => x.state === 'done').length === 8, 'all done')
+    assert.deepEqual([...ran].sort(), ['t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7'])
+    assert.deepEqual([...new Set(Object.values(t.nodes.a.raft.state.tasks).map(x => x.node))].sort(), ['a', 'b'], 'both machines contributed')
+    assert.equal(t.nodes.a.status().peers.b.connected, true); assert.equal(t.nodes.b.status().peers.a.connected, true)
+    await until(() => new Set((t.nodes.a.raft.state.reports['operation/op-x'] ?? []).map(r => r.node)).size === 2, 'operation reports from both')
+    assert.equal(t.nodes.a.status().quorum.automatic_failover, false)
+    await until(() => t.nodes.a.raft.state.nodes.b?.mem_total_mib === 64000, 'capabilities registered')
+  } finally { await t.end() }
+})
+
+test('a member cut off mid-task aborts before its lease can be reassigned; the task then runs once elsewhere', async () => {
+  const spans = [], open = {}
+  const t = await team(['a', 'b', 'c'], {opts: {runJob: (x, o) => new Promise((ok, fail) => {
+    const s = {task: x.id, fence: x.fence, from: performance.now(), to: null}; spans.push(s)
+    const timer = setTimeout(() => { s.to = performance.now(); ok({success: true, result: {}}) }, open.quick ? 50 : 60000)
+    o.signal.addEventListener('abort', () => { clearTimeout(timer); s.to = performance.now(); fail(Object.assign(Error('aborted'), {code: 'E_ABORTED'})) })
+  })}})
+  try {
+    await until(() => t.leader(), 'scheduler'); await submit(t.leader(), 'job')
+    const owner = await until(() => t.leader()?.raft.state.tasks.job.node, 'claimed'), n = t.nodes[owner]
+    await until(() => spans.length === 1, 'running'); await sleep(2500)
+    assert.equal(spans.length, 1, 'a renewed lease is kept past its first ttl'); assert.equal(spans[0].to, null)
+    open.quick = true
+    const real = n.call.bind(n); n.call = async () => { throw Object.assign(Error('cut'), {code: 'E_UNREACHABLE'}) }
+    const keep = n.authenticate.bind(n); n.authenticate = () => { throw Error('cut') }
+    await until(() => Object.values(t.nodes).some(x => x !== n && x.raft.state.tasks.job.state === 'done'), 'finished elsewhere')
+    assert.equal(spans.length, 2); assert.ok(spans[0].to !== null && spans[0].to <= spans[1].from, 'no overlap between the two runs')
+    n.call = real; n.authenticate = keep
+    await until(() => n.raft.state.tasks.job.state === 'done', 'reconciled after reconnection'); assert.equal(spans.length, 2)
+  } finally { await t.end() }
+})
+
+test('without a majority: no shared scheduling, local work continues, results reconcile on reconnection', async () => {
+  let ran = 0
+  const t = await team(['a', 'b'], {opts: {runJob: async () => { ran++; return {success: true, result: {files: 3}} }}})
+  try {
+    await until(() => t.leader(), 'scheduler')
+    await t.halt('b'); await until(() => !t.nodes.a.raft.leader, 'scheduler lost')
+    await assert.rejects(submit(t.nodes.a, 'global'), {code: 'E_NO_QUORUM'})
+    t.nodes.a.submitLocal({id: 'loc', kind: 'k', cls: 'L1'})
+    await until(() => ran === 1 && t.nodes.a.store.outboxCount() > 0, 'local work ran while alone')
+    await t.halt('a'); await t.boot('a')   // the outbox survives a restart
+    await t.boot('b')
+    await until(() => t.nodes.b.raft.state.records['local_run/loc']?.body.success === true, 'reconciled'); assert.equal(ran, 1)
+  } finally { await t.end() }
+})
+
+test('authentication: unknown key, forged sender, replay, tampering, wrong cluster and acting for another node are refused', async () => {
+  const t = await team(['a', 'b'], {opts: {runJob: async () => ({success: true, result: {}})}})
+  try {
+    await until(() => t.leader(), 'scheduler')
+    const a = t.nodes.a, url = 'http://127.0.0.1:' + t.ports.a, evil = makeIdentity()
+    const as = (from, priv, message, gen = a.gen) => signedCall({priv, from, to: 'a', peerKey: t.keys.a.pub, url, gen, message})
+    await assert.rejects(as('mallory', evil.priv, {type: 'status'})); await assert.rejects(as('b', evil.priv, {type: 'ping'}))
+    await assert.rejects(as('b', t.keys.b.priv, {type: 'ping'}, genesis({cluster: 'other', voters: ['a'], congress: 'a'})))
+    assert.equal((await as('b', t.keys.b.priv, {type: 'ping'})).id, 'a')
+    for (const type of ['status', 'local', 'tasks']) await assert.rejects(as('b', t.keys.b.priv, {type}), {code: 'E_FORBIDDEN'})
+    const l = t.leader(), o = l.cfg.id === 'a' ? 'b' : 'a'
+    const toLeader = cmd => signedCall({priv: t.keys[o].priv, from: o, to: l.cfg.id, peerKey: t.keys[l.cfg.id].pub, url: 'http://127.0.0.1:' + l.port, gen: l.gen, message: {type: 'propose', cmd}})
+    await assert.rejects(toLeader({op: 'record', node: l.cfg.id, record: {}}), {code: 'E_FORBIDDEN'})
+    await assert.rejects(toLeader({op: 'members', node: o, members: {voters: [o], learners: []}}), {code: 'E_FORBIDDEN'})
+    await assert.rejects(signedCall({priv: t.keys.b.priv, from: 'b', to: 'a', peerKey: evil.pub, url, gen: a.gen, message: {type: 'ping'}}), {code: 'E_UNAUTHENTICATED'})
+    // replay and tampering: capture one valid request at a relay
+    let got = null
+    const relay = createServer(s => { let d = ''; s.on('data', x => { d += x; if (d.includes('\r\n\r\n{')) { got = d; s.destroy() } }) }); await new Promise(r => relay.listen(0, '127.0.0.1', r))
+    await assert.rejects(signedCall({priv: t.keys.b.priv, from: 'b', to: 'a', peerKey: t.keys.a.pub, url: 'http://127.0.0.1:' + relay.address().port, gen: a.gen, message: {type: 'ping'}})); relay.close()
+    const [head, body] = got.split('\r\n\r\n'), headers = Object.fromEntries(head.split('\r\n').slice(1).map(l => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 2)]))
+    const send = b => new Promise((ok, fail) => request(url + '/fed/v1', {method: 'POST', agent: false, headers: {...headers, 'content-length': Buffer.byteLength(b)}}, r => { r.resume(); ok(r.statusCode) }).on('error', fail).end(b))
+    assert.equal(await send(body.replace('ping', 'pong')), 401); assert.equal(await send(body), 200); assert.equal(await send(body), 401, 'replay')
+    assert.throws(() => validateConfig({...t.conf('a'), peers: {b: {key: t.keys.b.pub, url: 'http://peer.invalid:1'}}}), {code: 'E_INVALID'})
+  } finally { await t.end() }
+})
+
+test('closed window, low memory and unknown capacity stop claims', async () => {
+  let free = 64000
+  const t = await team(['a'], {opts: {free: () => free, runJob: async () => ({success: true, result: {}})}})
+  try {
+    const a = t.nodes.a; await until(() => a.raft.role === 'leader', 'scheduler')
+    free = 6000; await submit(a, 'm'); await sleep(300); assert.equal(a.raft.state.tasks.m.state, 'queued', '10% reserve holds'); assert.equal(a.offer(), null)
+    free = 64000; await until(() => a.raft.state.tasks.m.state === 'done', 'runs once memory is back')
+    a.cfg.schedule = {windows: [{start: '08:00', end: '22:00'}], tz: 'America/Detroit'}
+    a.now = () => Date.parse('2026-12-29T01:00:00-05:00'); assert.equal(a.offer(), null)
+    a.now = () => Date.parse('2026-12-29T21:57:00-05:00'); assert.equal(a.offer(), null, 'stop margin')
+    a.now = () => Date.parse('2026-12-29T12:00:00-05:00'); assert.ok(a.offer())
+  } finally { await t.end() }
+})
+
+test('separate processes: killing the scheduler process fails over; the survivor set finishes the queue; the killed one recovers', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedproc-')), ids = ['g', 'p', 'w'], keys = {}, ports = {}, procs = {}, envs = {}
+  for (const i of ids) { keys[i] = makeIdentity(); ports[i] = await port() }
+  mkdirSync(join(root, 'src')); for (let i = 0; i < 30; i++) writeFileSync(join(root, 'src', `f${i}.txt`), 'data '.repeat(i + 1))
+  const conf = i => ({id: i, cluster: 'proc', voters: ids, congress: 'g', port: ports[i], schedule: {always: true}, limits: {max_jobs: 1, max_threads: 2, max_class: 'L1', kinds: jobs.KINDS}, roots: {src: {path: join(root, 'src'), cls: 'L1'}},
+    peers: Object.fromEntries(ids.filter(x => x !== i).map(x => [x, {key: keys[x].pub, url: 'http://127.0.0.1:' + ports[x]}]))})
+  const run = i => { procs[i] = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', 'run'], {env: envs[i], stdio: 'ignore', windowsHide: true}) }
+  const own = (i, message) => signedCall({priv: keys[i].priv, from: i, to: i, peerKey: keys[i].pub, url: 'http://127.0.0.1:' + ports[i], gen: genesis(conf(i)), message, timeout: 25000})
+  try {
+    for (const i of ids) { envs[i] = {...process.env, MR_ROOT: join(root, i), MR_SECRET_BACKEND: 'file'}; const p = resolvePaths(envs[i]); mkdirSync(p.config, {recursive: true}); writeFileSync(join(p.config, 'federation.json'), JSON.stringify(conf(i))); writeSecret(p, 'federation-key', keys[i].priv, {env: envs[i]}); run(i) }
+    const s = await until(async () => (await own('p', {type: 'status'})).scheduler, 'elected', 60000)
+    const live = ids.filter(x => x !== s)
+    for (let i = 0; i < 4; i++) assert.equal((await own(live[0], {type: 'propose', cmd: {op: 'submit', task: {id: 'h' + i, kind: 'hash_tree', cls: 'L1', params: {root: 'src', shard: i, shards: 4}, need: {mem_mib: 64, cpus: 1}}}})).ok, true)
+    const dead = new Promise(r => procs[s].once('exit', r)); procs[s].kill('SIGKILL'); await dead
+    const next = await until(async () => { const x = (await own(live[0], {type: 'status'})).scheduler; return x && x !== s && x }, 'failover', 60000)
+    assert.ok(live.includes(next))
+    const tasks = await until(async () => { const l = await own(live[1], {type: 'tasks'}); return l.length === 4 && l.every(x => x.state === 'done') && l }, 'queue finished by the survivors', 120000)
+    assert.equal(tasks.reduce((n, x) => n + x.result.files, 0), 30, 'shards cover every file once')
+    run(s)
+    await until(async () => { const l = await own(s, {type: 'tasks'}); return l.length === 4 && l.every(x => x.state === 'done') }, 'restarted member catches up', 60000)
+  } finally { await Promise.all(Object.values(procs).map(p => p.exitCode !== null || p.signalCode !== null ? null : new Promise(r => { p.once('exit', r); p.kill('SIGKILL') }))); await sleep(100); rmSync(root, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
+})
+
+test('jobs: hash, compress and verify a tree; originals untouched; nothing is overwritten; config rules hold', async () => {
+  const d = mkdtempSync(join(tmpdir(), 'mr-fedjobs-')), src = join(d, 'src'), out = join(d, 'out'), dir = join(d, 'jobs')
+  try {
+    mkdirSync(join(src, 'sub'), {recursive: true}); mkdirSync(out)
+    writeFileSync(join(src, 'a.txt'), 'hello '.repeat(5000)); writeFileSync(join(src, 'sub', 'b.txt'), 'x'); writeFileSync(join(src, 'empty'), '')
+    const cfg = {roots: {src: {path: src, cls: 'L1'}, out: {path: out, cls: 'L1', write: true, min_free_gib: 1}, secret: {path: src}}}
+    const T = (kind, params, cls = 'L1') => ({id: kind, kind, params, cls})
+    const h = await jobs.run(jobs.plan(T('hash_tree', {root: 'src'}), cfg), {id: 'h1', dir, threads: 2}); assert.equal(h.success, true); assert.equal(h.result.files, 3)
+    const c = await jobs.run(jobs.plan(T('compress_tree', {root: 'src', out: 'out'}), cfg), {id: 'c1', dir, threads: 2}); assert.equal(c.success, true); assert.ok(c.result.packed_bytes < c.result.bytes)
+    assert.equal(c.result.manifest_sha256, h.result.manifest_sha256); assert.equal(readFileSync(join(src, 'sub', 'b.txt'), 'utf8'), 'x')
+    const again = await jobs.run(jobs.plan(T('compress_tree', {root: 'src', out: 'out'}), cfg), {id: 'c2', dir}); assert.equal(again.result.already, 3)
+    writeFileSync(join(src, 'sub', 'b.txt'), 'changed')
+    const v = await jobs.run(jobs.plan(T('verify_tree', {root: 'src', manifest: 'h1'}), cfg), {id: 'v1', dir}); assert.equal(v.success, false); assert.equal(v.result.mismatched, 1)
+    const clash = await jobs.run(jobs.plan(T('compress_tree', {root: 'src', out: 'out'}), cfg), {id: 'c3', dir}); assert.equal(clash.success, false); assert.equal(clash.result.errors, 1)
+    assert.equal(JSON.stringify([h, c, v]).includes('a.txt'), false, 'file names stay local')
+    for (const p of [{root: 'nope'}, {root: '../src'}, {root: 'src', command: 'x'}, {root: 'constructor'}]) assert.throws(() => jobs.plan(T('hash_tree', p), cfg), {code: 'E_INVALID'})
+    assert.throws(() => jobs.plan(T('hash_tree', {root: 'secret'}), cfg), {code: 'E_CLASSIFIED'}); assert.throws(() => jobs.plan(T('hash_tree', {root: 'src'}, 'L0'), cfg), {code: 'E_CLASSIFIED'})
+    assert.throws(() => jobs.plan(T('compress_tree', {root: 'out', out: 'src'}), cfg), {code: 'E_INVALID'}); assert.throws(() => jobs.plan(T('shell', {root: 'src'}), cfg), {code: 'E_INVALID'})
+    const full = await jobs.run(jobs.plan(T('compress_tree', {root: 'src', out: 'big'}), {roots: {...cfg.roots, big: {path: mkdtempSync(join(d, 'big-')), cls: 'L1', write: true, min_free_gib: 1e6}}}), {id: 'c4', dir}); assert.equal(full.success, false)
+    const ac = new AbortController(); ac.abort(); await assert.rejects(jobs.run(jobs.plan(T('hash_tree', {root: 'src'}), cfg), {id: 'x', dir, signal: ac.signal}), {code: 'E_ABORTED'}); assert.equal(existsSync(join(dir, 'x.manifest.jsonl')), false)
+  } finally { rmSync(d, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+test('one CONGRESS: the governing daemon refuses to run on a member that does not host it', () => {
+  const root = mkdtempSync(join(tmpdir(), 'mr-fedcong-'))
+  try {
+    const p = resolvePaths({MR_ROOT: root}); mkdirSync(p.config, {recursive: true}); congressGuard(p)
+    const w = id => writeFileSync(join(p.config, 'federation.json'), JSON.stringify({id, cluster: 'c', voters: ['g', 'p'], congress: 'g'}))
+    w('g'); congressGuard(p); w('p'); assert.throws(() => congressGuard(p), {code: 'E_FORBIDDEN'})
+  } finally { rmSync(root, {recursive: true, force: true}) }
+})
+
+test('tunnel arguments: both directions on loopback, no option injection, host key must be known', () => {
+  const a = tunnelArgs({peer: 'p', target: 'user@host', port: 48751, peer_port: 48750}, 48750)
+  assert.deepEqual(a.slice(-6), ['-L', '127.0.0.1:48751:127.0.0.1:48750', '-R', '127.0.0.1:48751:127.0.0.1:48750', '--', 'user@host'])
+  assert.ok(a.includes('StrictHostKeyChecking=yes') && a.includes('BatchMode=yes'))
+})
