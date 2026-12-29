@@ -22,7 +22,9 @@ test('a request the daemon accepts but does not answer in time is reported as a 
   try {
     const cfgFile = join(sb.root, 'config', 'config.json')
     writeFileSync(cfgFile, JSON.stringify({...JSON.parse(readFileSync(cfgFile, 'utf8')), port: s.address().port}))
-    const e = await call(sb.paths, 'version', {}, {timeout: 300}).then(() => null, x => x)
+    // 2 s, not less: the stand-in server shares this process, and on a saturated host a shorter limit can expire before its handler
+    // has run at all (seen with four suites at once on an 8-thread worker: hits 0).
+    const e = await call(sb.paths, 'version', {}, {timeout: 2000}).then(() => null, x => x)
     assert.ok(e, 'must reject')
     assert.equal(e.code, 'E_UNAVAILABLE')
     assert.equal(e.timed_out, true)
