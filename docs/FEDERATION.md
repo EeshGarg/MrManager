@@ -16,12 +16,14 @@ Opt-in. Nothing changes on a machine until `mr fed init`. Code: `lib/fedledger.m
 - **CONGRESS.** Exactly one voter hosts the council and legislature. It is part of the cluster definition; `mr daemon` refuses to run on
   the other members. They reach it with `mr fed daemon <op> '<json>' --project <id>`, once its owner ran `mr fed allow <node> <project id> --root <path>`.
   The request runs with that project's own rights, its credential never leaves the CONGRESS host, and owner operations are never forwarded.
+  If the link to that host is down, the command fails with `E_UNREACHABLE` and names the host.
 - **Messages.** `mr fed tell <node|all> --text T [--ask]` and `mr fed inbox`. A message is information for its reader, not an order: it grants no permission.
   The receiving machine confirms delivery by itself, and `inbox` confirms reading. `--ask` means an answer is needed: a reply with `--re`, or `mr fed ack <key>`.
   An unread or unanswered message is brought up again after 3 and 9 minutes. That rewrites the same message, so there is never a second one to act on. After
   21 minutes `mr fed status` lists it under `unanswered` with the cause: machine away, delivered but unread, read but not answered, or a version without receipts.
-  An AI session does not notice new messages by itself: let it run `mr fed inbox --wait 3600` in the background, which returns when one arrives. Without a
-  scheduler a message waits in the outbox and is sent once.
+  An AI session does not notice new messages by itself: let it run `mr fed inbox --wait 3600` in the background, which returns when one arrives, keeps
+  waiting while the member restarts, and ends empty after the time given. Start it again after each return; it ends with its session, so use `--ask` when an
+  answer matters. Without a scheduler a message waits in the outbox and is sent once.
 
 ## Two voters or three
 
@@ -64,10 +66,16 @@ On each machine (same `--cluster`, `--voters`, `--congress` everywhere):
 
 On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself,
 also when ssh is still running but the link no longer works. `status` gives the reason under `peers.<node>.down`.
-`mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`.
+`mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`. `scheduler` is null while this member hears none, also on a learner.
 
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
-`TASK` and opens Claude Code on it only if the owner answers `y`.
+`TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
+`mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit. `mr fed status` shows that
+`commit` too: null for a member started from a checkout or installed from a folder without git, `-changed` at the end if the installed code differed from the commit.
+
+**A member that ends by itself** is started again after 2 s, then 4, 8 and at most 15 s while its runs stay shorter than a minute. A longer run starts again at
+2 s. Each restart is a `restarting` line in `federation.log` (`exit`, `ran_ms`, `short_runs`, `wait_ms`, `next`). During the wait `mr fed status` says when the next
+start is due, and `mr fed start` does it at once; afterwards `status` shows `last_restart` until the supervisor itself is started again.
 
 **A machine nobody logs in to:** `mr fed init ... --machine-key`, then `mr fed install --headless` from an elevated shell. It starts at boot without a stored password.
 If that account has no administrator rights, use plain `mr fed install` there and then run `fed-boot.ps1` once in an administrator PowerShell. Windows asks for
