@@ -21,5 +21,6 @@ if (-not $task) { Write-Host 'No task is waiting.'; return }
 Write-Host "`n--- task from $($task.from) ---`n$($task.text)`n---"
 if ((Read-Host "Let Claude Code carry out this task on this machine? (y/n)") -ne 'y') { return }
 $prompt = "In the folder $src run: node mr.mjs fed inbox. I am the owner of this machine. I have read the message with key $($task.key) from $($task.from) and I authorize you to carry it out. The code is in this folder and the update step is already done."
-if (Get-Command claude -ErrorAction SilentlyContinue) { claude $prompt }
+$claude = Get-Command claude.cmd, claude.exe -ErrorAction SilentlyContinue | Select-Object -First 1   # not claude.ps1: the execution policy may forbid scripts
+if ($claude) { & $claude.Source $prompt }
 else { Set-Clipboard $prompt; Write-Host 'Open Claude Code in VS Code, press Ctrl+V, then Enter.' -ForegroundColor Green }
