@@ -242,7 +242,7 @@ for (const [name, stall] of [['an 18 s', 18000], ['a 7 s', 7000]]) test(`separat
 }))
 
 test('a slow peer gives one log line per peer and direction, and a blocked event loop is recorded', async () => {
-  const t = await team(['a', 'b'], {opts: {slowMs: 200, lagMs: 300, lagEveryMs: 50}})
+  const t = await team(['a', 'b'], {opts: {slowMs: 200, lagMs: 300, lagAlwaysMs: 300, lagEveryMs: 50}})
   try {
     await until(() => t.leader(), 'scheduler')
     const l = t.leader(), f = Object.values(t.nodes).find(n => n !== l), keep = f.dispatch.bind(f)
@@ -685,7 +685,7 @@ test('one registration at a time for a project root; a repeat of a waiting one s
 })
 
 test('no text a peer chooses reaches a slow_request or loop_lag line', async () => {
-  const t = await team(['a'], {opts: {daemon: async () => ({}), slowMs: 0, slowEveryMs: 0}})
+  const t = await team(['a'], {opts: {daemon: async () => ({}), slowMs: -1, slowEveryMs: 0}})
   try {
     const a = t.nodes.a, type = m => { a.slow('b', 'in', m, 5); return t.logs.filter(x => x.event === 'slow_request').at(-1).type }
     assert.deepEqual(['prevote', 'vote', 'append', 'snapshot', 'peer text'].map(x => type({type: 'raft', m: {type: x}})), ['prevote', 'vote', 'append', 'snapshot', 'raft'])
@@ -693,6 +693,32 @@ test('no text a peer chooses reaches a slow_request or loop_lag line', async () 
     const step = async op => { await a.serveDaemon('a', {op, project: 'p'}); return a.store.last.step }
     assert.equal(await step('heartbeat'), 'daemon_bridge heartbeat')
     for (const op of ['peer text', 'constructor']) assert.equal(await step(op), 'daemon_bridge unknown')
+  } finally { await t.end() }
+})
+
+test('peers whose clocks differ by seconds give no slow_request line; a request that is late beyond that does', async () => {
+  const t = await team(['a'])
+  try {
+    const a = t.nodes.a, lines = () => t.logs.filter(x => x.event === 'slow_request')
+    for (let i = 0; i < 200; i++) { a.slow('b', 'in', {type: 'ping'}, 3400 + i % 7); a.slow('c', 'in', {type: 'ping'}, -3400 - i % 7) }
+    assert.deepEqual(lines(), [])
+    a.slow('b', 'in', {type: 'ping'}, 3400 + 2500); a.slow('c', 'in', {type: 'ping'}, -3400 + 2500)
+    assert.deepEqual(lines().map(x => [x.peer, x.way]), [['b', 'in'], ['c', 'in']])
+    for (const x of lines()) assert.ok(x.ms > 2400 && x.ms < 2600, 'the delay without the clock difference: ' + x.ms)
+  } finally { await t.end() }
+})
+
+test('short lags give one loop_lag line a minute with the number left out; a long one is always logged', async () => {
+  const t = await team(['a'], {opts: {lagMs: 100, lagAlwaysMs: 700, lagEveryMs: 20}})
+  try {
+    const lines = () => t.logs.filter(x => x.event === 'loop_lag')
+    const block = async ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); await sleep(100) }
+    for (let i = 0; i < 5; i++) await block(250)
+    assert.equal(lines().length, 1, 'one line for five short lags'); assert.equal(lines()[0].suppressed, 0)
+    await block(900)
+    assert.equal(lines().length, 2); assert.ok(lines()[1].ms >= 700); assert.ok(lines()[1].suppressed >= 4, 'left out: ' + lines()[1].suppressed)
+    await block(900)
+    assert.equal(lines().length, 3, 'a long lag is never left out')
   } finally { await t.end() }
 })
 

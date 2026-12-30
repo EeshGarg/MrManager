@@ -221,6 +221,39 @@ test('a voter never grants two votes in one term, including to the node it belie
   } finally { n.stop(); store.close(); rmSync(dir, {recursive: true, force: true}) }
 })
 
+// The exception that lets a voter answer the node it believes is scheduler must not touch the two rules elections rest on.
+function voter(run) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedvoter-')), open = []
+  const make = () => {
+    const store = new RaftStore(join(dir, 'a.sqlite')), n = new Raft({id: 'a', voters: ['a', 'b', 'c'], store, timing: {heartbeat: 60000, electionMin: 60000}, send: async () => { throw Error('down') }})
+    n.stopped = false; open.push(() => { n.stop(); store.close() }); return n
+  }
+  try { run(make, () => open.pop()()) } finally { for (const f of open) f(); rmSync(dir, {recursive: true, force: true}) }
+}
+const ballot = (n, from, term, type = 'vote') => n.receive(from, {type, term, lastIdx: 0, lastTerm: 0}).granted
+const heardFrom = (n, from, term) => assert.equal(n.receive(from, {type: 'append', term, prevIdx: 0, prevTerm: 0, commit: 0, entries: []}).ok, true)
+
+test('a member that already voted for someone else in a term still refuses the scheduler it believes in, also after a restart', () => voter((make, close) => {
+  let n = make()
+  assert.equal(ballot(n, 'c', 5), true)
+  heardFrom(n, 'b', 5)
+  assert.equal(n.leader, 'b'); assert.equal(ballot(n, 'b', 5), false)
+  assert.equal(ballot(n, 'c', 5), false, 'nor c again while b is heard')
+  close(); n = make()
+  heardFrom(n, 'b', 5)
+  assert.equal(ballot(n, 'b', 5), false, 'the vote survives a restart')
+  assert.equal(ballot(n, 'b', 6), true, 'a new term is a new vote')
+}))
+
+test('a different candidate is refused while the old scheduler is believed alive, in any term, and its request changes nothing', () => voter(make => {
+  const n = make()
+  heardFrom(n, 'b', 5)
+  for (const term of [5, 6, 50]) for (const type of ['prevote', 'vote']) assert.equal(ballot(n, 'c', term, type), false, type + ' ' + term)
+  assert.deepEqual([n.term, n.leader], [5, 'b'], 'the term is not raised')
+  n.heard = -Infinity
+  assert.equal(ballot(n, 'c', 6), true, 'once the scheduler is silent')
+}))
+
 test('ledger rules: classification, fencing, expiry, retries, dedupe key, late results, new leader', () => {
   const st = newState(['a', 'b']); let i = 0, t = 1000
   const go = (c, dt = 0) => apply(st, {node: 'a', ...c, t: t += dt}, ++i)
