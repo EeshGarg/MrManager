@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import {mkdtempSync, rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
+import {Worker} from 'node:worker_threads'
 import {Raft, RaftStore} from '../lib/fedraft.mjs'
 import {apply, newState} from '../lib/fedledger.mjs'
 
@@ -21,9 +22,11 @@ function cluster(ids, {timing = {}, voters = ids, lossy = 0, seed = 1} = {}) {
     nodes[id] = new Raft({id, voters, store, timing: {...T, ...timing}, send: async (to, m) => {
       const wire = JSON.parse(JSON.stringify(m))
       await sleep(rnd() * 5)
+      await net.hold?.(id, to, wire)
       if (!link(id, to) || !nodes[to] || rnd() < net.loss) throw Error('down')
       const r = JSON.parse(JSON.stringify(nodes[to].receive(id, wire)))
       if (rnd() < net.loss) { if (rnd() < 0.5) try { nodes[to]?.receive(id, wire) } catch {} throw Error('reply lost') }   // delivered (maybe twice) but unanswered
+      await net.late?.(id, to, wire)
       return r
     }})
     nodes[id].start(); return nodes[id]
@@ -38,6 +41,46 @@ function cluster(ids, {timing = {}, voters = ids, lossy = 0, seed = 1} = {}) {
 const task = (id, o = {}) => ({op: 'submit', id: 's-' + id, node: 'a', task: {id, kind: 'k', cls: 'L1', params: {}, ...o}})
 const offer = {kinds: ['k'], max_class: 'L1', mem_mib: 4096, cpus: 4}
 const claim = (node, id, ttl = 60000) => ({op: 'claim', id, node, offer, ttl})
+
+test('a commit that takes over 500 ms is logged with its operation, at most one line per interval', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedslowc-')), file = join(dir, 's.sqlite'), lines = []
+  const store = new RaftStore(file, {log: (event, d) => lines.push({event, ...d})})
+  // another connection holds the write lock for 800 ms, so the commit here waits for it as it would for a slow disk
+  const held = async () => {
+    const w = new Worker(`const {workerData, parentPort} = require('node:worker_threads'), {DatabaseSync} = require('node:sqlite')
+      const db = new DatabaseSync(workerData); db.exec('BEGIN IMMEDIATE'); parentPort.postMessage('locked'); setTimeout(() => { db.exec('COMMIT'); db.close() }, 800)`, {eval: true, workerData: file})
+    const gone = new Promise(r => w.once('exit', r))
+    await new Promise(r => w.once('message', r))
+    return {gone}
+  }
+  try {
+    store.append([{idx: 1, term: 1, cmd: {}}]); assert.deepEqual(lines, [], 'a quick commit is not logged'); assert.equal(store.last.step, 'append')
+    let {gone} = await held(); store.append([{idx: 2, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 1); assert.equal(lines[0].event, 'slow_commit'); assert.equal(lines[0].op, 'append'); assert.ok(lines[0].ms > 500, lines[0].ms + ' ms')
+    ;({gone} = await held()); store.append([{idx: 3, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 1, 'the second one within the interval is only counted')
+    store.slowEveryMs = 0
+    ;({gone} = await held()); store.append([{idx: 4, term: 1, cmd: {}}]); await gone
+    assert.equal(lines.length, 2); assert.equal(lines[1].suppressed, 1)
+    store.slowMs = -1
+    store.set('hard', {term: 1}); store.snapshot({idx: 1, term: 1, state: {}}); store.outboxAdd('i', null, {}); store.outboxDrop(1)
+    assert.deepEqual(lines.slice(2).map(l => l.op), ['persist', 'snapshot', 'outbox_add', 'outbox_drop'], 'every write is timed, a nested one once')
+  } finally { store.close(); rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+test('a scheduler that gets no answers at all steps down within the election time of its cut, not later', async () => {
+  const electionMin = 1500, c = cluster(['a', 'b', 'c'], {timing: {heartbeat: 200, electionMin, electionSpread: 400}})
+  try {
+    await until(() => c.leader(), 'first leader'); await c.propose(task('t0'))
+    const old = c.leader(); await sleep(1000)
+    c.net.hold = (from, to) => from === old.id || to === old.id ? new Promise(() => {}) : undefined   // nothing arrives and nothing fails
+    const t0 = performance.now()
+    await until(() => old.role !== 'leader', 'stepped down')
+    const took = performance.now() - t0
+    assert.ok(took <= electionMin + 250, 'stepped down after ' + Math.round(took) + ' ms')
+    await assert.rejects(old.propose(task('late')), {code: 'E_NOT_LEADER'})
+  } finally { c.end() }
+})
 
 test('three voters elect one scheduler; killing it fails over and nothing is lost or run twice', async () => {
   const c = cluster(['a', 'b', 'c'])
@@ -180,4 +223,381 @@ test('ledger rules: classification, fencing, expiry, retries, dedupe key, late r
   assert.equal(go({op: 'record', record: {type: 'directive', key: 'd', cls: 'L1', body: 1, rev: 0}}).rev, 1)
   assert.equal(go({op: 'record', record: {type: 'directive', key: 'd', cls: 'L1', body: 2, rev: 0}}).code, 'E_CONFLICT')
   assert.equal(go({op: 'constructor'}).code, 'E_UNSUPPORTED')
+})
+
+// The third voter is gone, so the leader has no spare vote.
+async function pair(timing) {
+  const c = cluster(['a', 'b', 'c'], {timing})
+  await until(() => c.leader(), 'first leader')
+  c.kill(['a', 'b', 'c'].find(x => x !== c.leader().id))
+  const l = await until(() => c.leader(), 'leader'), f = Object.values(c.nodes).find(n => n !== l)
+  await c.propose(task('p0')); await until(() => f.applied === l.applied, 'in step')
+  return {c, l, f}
+}
+
+test('one unanswered request holds up neither heartbeats nor writes: the next appends go beside it, as ordinary appends', async () => {
+  const {c, l, f} = await pair()
+  try {
+    const term = l.term, beside = []
+    let lost = null
+    c.net.hold = (from, to, m) => {
+      if (from !== l.id || to !== f.id) return
+      if (!lost) { lost = m; return sleep(T.electionMin * 8).then(() => { throw Error('timed out') }) }
+      beside.push(m)
+    }
+    await until(() => lost, 'a request is lost')
+    const t0 = Date.now()
+    await l.propose(task('p1'))
+    assert.ok(Date.now() - t0 < T.electionMin, 'the write did not wait for the lost request: ' + (Date.now() - t0) + ' ms')
+    for (let i = 0; i < 60; i++) { assert.deepEqual([l.role, l.term, f.leader], ['leader', term, l.id], 'after ' + i * 20 + ' ms'); await sleep(20) }
+    assert.deepEqual(Object.keys(beside[0]), ['type', 'term', 'prevIdx', 'prevTerm', 'entries', 'commit'], 'nothing an older member does not know')
+    assert.ok(beside.every(m => m.type === 'append'))
+  } finally { c.end() }
+})
+
+test('a snapshot that is still on the way is not sent a second time beside itself', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {compactAt: 5}})
+  try {
+    const l = await until(() => c.leader(), 'leader'), away = ['a', 'b', 'c'].find(x => x !== l.id)
+    c.kill(away)
+    for (let i = 0; i < 12; i++) await c.propose(task('t' + i))
+    let release; const held = new Promise(r => { release = r }), sent = []
+    c.net.hold = (from, to, m) => { if (to !== away) return; sent.push(m.type); if (m.type === 'snapshot') return held }
+    const back = c.boot(away)
+    await until(() => sent.includes('snapshot'), 'snapshot sent')
+    await sleep(T.heartbeat * 6)
+    assert.equal(sent.filter(x => x === 'snapshot').length, 1); assert.ok(sent.filter(x => x === 'append').length > 2)
+    release()
+    await until(() => back.applied === c.leader().applied, 'caught up')
+    assert.deepEqual(back.state, c.leader().state)
+  } finally { c.end() }
+})
+
+test('a peer that answers later than the quorum window does not keep a leader in office, however many answers are still on the way', async () => {
+  const {c, l} = await pair()
+  try {
+    c.net.late = from => from === l.id ? sleep(T.electionMin * 3) : null
+    const t0 = Date.now()
+    await until(() => l.role !== 'leader', 'steps down', 5000)
+    assert.ok(Date.now() - t0 < T.electionMin * 2.5, 'stepped down after ' + (Date.now() - t0) + ' ms')
+    await sleep(T.electionMin * 3)   // the late answers arrive now
+    assert.notEqual(l.role, 'leader')
+  } finally { c.end() }
+})
+
+test('a leader whose own process stood still past the quorum window steps down at once', async () => {
+  const {c, l} = await pair()
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, T.electionMin * 2)
+    await sleep(T.heartbeat)
+    assert.notEqual(l.role, 'leader')
+  } finally { c.end() }
+})
+
+test('a failed election is retried soon, without raising the term', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {electionMin: 1500, electionSpread: 100}})
+  try {
+    await until(() => c.leader(), 'leader')
+    const term = c.leader().term
+    let asked = 0
+    c.net.hold = (from, to, m) => { if (m.type === 'prevote') asked++; throw Error('stalled') }
+    await sleep(5000)
+    assert.ok(asked > 40, 'pre-votes asked: ' + asked)   // one round in each election time would be about 18
+    assert.ok(Object.values(c.nodes).every(n => n.term === term && n.role === 'follower'))
+    c.net.hold = null
+    await until(() => c.leader(), 'leader again', 1000)
+  } finally { c.end() }
+})
+
+test('requests and answers delayed at random, some past the quorum window: never two leaders in one term, and replicas converge', async () => {
+  const c = cluster(['a', 'b', 'c'])
+  try {
+    let s = 7; const rnd = () => (s = (s * 1103515245 + 12345) % 2147483648) / 2147483648
+    const wait = () => rnd() < 0.15 ? sleep(rnd() * T.electionMin * 2) : null
+    c.net.hold = wait; c.net.late = wait
+    const leaders = new Map()
+    const look = setInterval(() => { for (const n of Object.values(c.nodes)) if (n.role === 'leader') { const x = leaders.get(n.term) ?? new Set(); x.add(n.id); leaders.set(n.term, x) } }, 5)
+    try { for (let i = 0; i < 20; i++) { await c.propose(task('d' + i), undefined, 60000); await sleep(100) } } finally { clearInterval(look) }
+    for (const [term, x] of leaders) assert.equal(x.size, 1, 'term ' + term + ': ' + [...x])
+    c.net.hold = c.net.late = null
+    await until(() => { const l = c.leader(); return l && Object.values(c.nodes).every(n => n.applied === l.applied) }, 'converged')
+    for (const n of Object.values(c.nodes)) assert.deepEqual(n.state, c.leader().state)
+  } finally { c.end() }
+})
+
+test('over a link slower than the heartbeat a follower behind the compaction point still gets its snapshot', async () => {
+  const c = cluster(['a', 'b', 'c'], {timing: {heartbeat: 100, electionMin: 1500, electionSpread: 100, compactAt: 20, batch: 8}})
+  try {
+    await until(() => c.leader(), 'first leader')
+    const l = c.leader(), away = Object.keys(c.nodes).find(i => i !== l.id), sent = []
+    c.isolate(away)
+    for (let i = 0; i < 30; i++) await c.propose(task('t' + i), [l.id])
+    assert.ok(l.base > c.nodes[away].last, 'compacted past what the follower has')
+    // heal between two heartbeats, so nothing sent while it was cut off still gets through
+    const old = l.peer(away); await until(() => { const q = performance.now() - old.sent; return q > 30 && q < 70 }, 'a quiet moment')
+    c.net.hold = async (from, to, m) => { if (to === away) { sent.push(m.type); await sleep(125) } }
+    c.net.late = async (from, to) => { if (to === away) await sleep(125) }
+    c.heal(); l.peers.clear(); l.others().forEach(p => l.peer(p))   // as newly elected: it assumes the follower is up to date and learns otherwise
+    await until(() => Object.keys(c.nodes[away].state.tasks).length === 30, 'snapshot installed', 8000)
+    assert.equal(sent[0], 'append'); assert.equal(l.role, 'leader')
+  } finally { c.end() }
+})
+
+// Consensus driven by hand, no timers: a scheduler 'a' with an append to 'b' for entries 2..12 unanswered, while 'c' confirms 2..6,
+// so 'a' compacts at 6 and 'b' comes to need a snapshot that ends below what that append carries.
+async function hungAppend(run, timing = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedsnap-')), nodes = {}, wire = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  for (const id of ['a', 'b', 'c']) {
+    nodes[id] = new Raft({id, voters: ['a', 'b', 'c'], store: new RaftStore(join(dir, id + '.sqlite')), timing: {heartbeat: 60000, compactAt: 6, ...timing},
+      send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+    nodes[id].stopped = false
+  }
+  const {a, b} = nodes
+  const h = {a, b,
+    kept: () => assert.ok(b.last >= a.peer('b').match, `b holds up to ${b.last}, the scheduler counts ${a.peer('b').match}`),
+    receive: x => { const r = clone(nodes[x.to].receive('a', x.m)); h.kept(); return r },
+    async answer(x, r = h.receive(x)) { x.ok(r); await flush(); h.kept() },
+    async drop(...xs) { for (const x of xs) x.fail(Error('timed out')); await flush() },
+    take: to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false)),
+    async tick(p) { a.peer(p).sent = -Infinity; a.replicate(p); await flush() },   // a heartbeat later
+    async propose(n) { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() },
+  }
+  try {
+    a.term = 1; a.lead(); await flush()
+    while (wire.length) await h.answer(wire.shift())
+    await h.propose(5); await h.drop(...h.take('b'), ...h.take('c'))
+    await h.tick('c'); const [toC] = h.take('c')
+    await h.propose(6); await h.drop(...h.take('b'), ...h.take('c'))
+    await h.tick('b'); const [hung] = h.take('b')
+    assert.deepEqual([hung.m.entries[0].idx, hung.m.entries.at(-1).idx], [2, 12])
+    await h.answer(toC)
+    assert.deepEqual([a.base, a.last, a.peer('b').next], [6, 12, 2])
+    await run(h, hung)
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+}
+
+test('a snapshot never costs a voter entries the scheduler counts as stored there, whether the open append arrives before it or after', async () => {
+  for (const order of ['append first', 'append first, its answer lost', 'snapshot first']) await hungAppend(async (h, hung) => {
+    await h.tick('b')
+    const beside = h.take('b'), snap = beside.find(x => x.m.type === 'snapshot')
+    if (order === 'snapshot first') {
+      if (snap) await h.answer(snap)   // sent beside the open append
+      else {                           // the append times out, the snapshot goes, and the old append is delivered late
+        await h.drop(hung, ...beside); await h.tick('b')
+        for (const x of h.take('b')) await h.answer(x)
+      }
+      h.receive(hung)
+      if (snap) await h.answer(hung)
+    } else {
+      const r = h.receive(hung), after = snap ? h.receive(snap) : null
+      if (order === 'append first') await h.answer(hung, r); else await h.drop(hung)
+      for (const x of beside) await h.answer(x, x === snap ? after : undefined)
+    }
+    for (let i = 0; i < 20; i++) { await h.tick('b'); for (const x of h.take('b')) await h.answer(x) }
+    assert.equal(h.b.last, h.a.last, order + ': caught up')
+  })
+})
+
+test('while an append beyond the snapshot point hangs, the scheduler keeps its role on empty appends, and the snapshot follows', () => hungAppend(async (h, hung) => {
+  const electionMin = 200, t0 = performance.now()
+  while (performance.now() - t0 < electionMin * 3) {   // c is silent: only b's answers can keep the role
+    await h.propose(1); h.a.peer('b').sent = -Infinity; h.a.tick(); await sleep(20)
+    for (const x of h.take('b')) { assert.deepEqual([x.m.type, x.m.entries], ['append', []], 'nothing beyond the snapshot point starts'); await h.answer(x) }
+    h.take('c')
+    assert.equal(h.a.role, 'leader')
+  }
+  await h.drop(hung); await h.tick('b')
+  const [snap] = h.take('b'); assert.equal(snap.m.type, 'snapshot'); assert.equal(snap.m.idx, 6)
+  await h.tick('b')
+  for (const x of h.take('b')) { assert.deepEqual(x.m.entries, [], 'nothing beyond an open snapshot starts'); await h.answer(x) }
+  await h.answer(snap)
+  for (let i = 0; i < 20; i++) { await h.tick('b'); for (const x of h.take('b')) await h.answer(x) }
+  assert.equal(h.b.last, h.a.last)
+}, {electionMin: 200}))
+
+// Five voters, so what 'b' confirms is not yet committed: 'b' holds 1..12, the scheduler has committed and compacted 6.
+test('a stale rejection brings no snapshot to a voter that confirmed entries beyond it, and the exchange settles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedstale-')), ids = ['a', 'b', 'c', 'd', 'e'], nodes = {}, wire = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  for (const id of ids) {
+    nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite')), timing: {heartbeat: 60000, compactAt: 6},
+      send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+    nodes[id].stopped = false
+  }
+  const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+  const answer = async (x, r = clone(nodes[x.to].receive('a', x.m))) => { x.ok(r); await flush(); await flush() }   // twice: a follow-up is sent one turn later
+  const tick = async p => { a.peer(p).sent = -Infinity; a.replicate(p); await flush() }
+  const propose = async n => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+  const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+  try {
+    a.term = 1; a.lead(); await flush()
+    while (wire.length) await answer(wire.shift())
+    await propose(5); await drop()
+    await tick('c'); await tick('d'); const early = [...take('c'), ...take('d')]
+    await propose(6); await drop()
+    await tick('b'); await tick('b'); const [full, late] = take('b')
+    await answer(full)
+    for (const x of early) await answer(x)
+    assert.deepEqual([a.base, a.applied, a.peer('b').match, b.last], [6, 6, 12, 12])
+    wire.splice(0)
+    await answer(late, {term: 1, ok: false, last: 1})   // answered before the entries got there, heard only now
+    let rounds = 0
+    for (let q = take('b'); q.length; q = take('b')) {
+      assert.ok(++rounds < 10, 'the exchange does not end')
+      for (const x of q) { assert.equal(x.m.type, 'append', 'no snapshot'); await answer(x) }
+      assert.ok(b.last >= a.peer('b').match, `b holds up to ${b.last}, the scheduler counts ${a.peer('b').match}`)
+    }
+    assert.deepEqual([b.last, a.peer('b').next], [12, 13])
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+// Three voters, 'c' off. 'b' confirms entries of an earlier term, which are not committed by counting, and then loses its ledger.
+async function lostLedger({older = false} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedlost-')), ids = ['a', 'b', 'c'], nodes = {}, wire = [], lines = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  const make = (id, file = id) => nodes[id] = Object.assign(new Raft({id, voters: ids, store: new RaftStore(join(dir, file + '.sqlite'), {log: (event, d) => lines.push({event, ...d})}),
+    timing: {heartbeat: 60000, compactAt: 6, batch: 5}, send: (to, m) => new Promise((ok, fail) => wire.push({from: id, to, m: clone(m), ok, fail}))}), {stopped: false})
+  const answer = async x => { const r = clone(nodes[x.to].receive(x.from, x.m)); if (older) delete r.have; x.ok(r); await flush(); await flush() }
+  const pump = async (only, done = () => false) => {
+    for (let i = 0; i < 40 && wire.length && !done(); i++) for (const x of wire.splice(0)) if (only.includes(x.to)) await answer(x); else { x.fail(Error('off')); await flush() }
+  }
+  const propose = async (a, n) => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+  const lead = async a => { a.follow(a.term); a.term++; a.persist(); a.lead(); await flush() }
+  try {
+    ids.forEach(id => make(id))
+    const a = nodes.a
+    await lead(a); await pump(['b', 'c'])
+    await propose(a, 5); await pump(['b', 'c'])
+    await propose(a, 5); await pump([])                     // five entries reach nobody
+    await lead(a); await pump(['b'], () => a.peer('b').match === 11)
+    assert.deepEqual([a.base, a.commit, a.last, a.peer('b').match], [6, 6, 12, 11])
+    await pump([])
+    nodes.b.store.close(); make('b', 'b-empty')
+    await propose(a, 1)
+    for (let round = 0; round < 30 && a.commit < a.last; round++) {
+      a.peer('b').sent = -Infinity; a.replicate('b'); await flush()
+      for (const x of wire.splice(0)) if (x.to === 'b') await answer(x); else { x.fail(Error('off')); await flush() }
+    }
+    return {committed: a.commit === a.last, held: nodes.b.last, last: a.last, alerts: [...a.alerts?.values() ?? []], lines: lines.filter(l => l.event === 'follower_lost_entries')}
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+}
+
+test('a follower that lost confirmed entries is seen to have, gets a snapshot, and the scheduler commits again; it stays reported', async () => {
+  const r = await lostLedger()
+  assert.ok(r.committed, 'still stuck'); assert.equal(r.held, r.last)
+  assert.deepEqual(r.lines, [{event: 'follower_lost_entries', level: 'error', peer: 'b', match: 11, last: 0}], 'one line, nothing from the entries')
+  assert.deepEqual(r.alerts.map(x => [x.alert, x.peer, x.match, x.last]), [['follower_lost_entries', 'b', 11, 0]])
+})
+
+test('an older follower, which sends no have, that lost its ledger while catching up gets a snapshot, and the scheduler commits again', async () => {
+  const r = await lostLedger({older: true})   // at most 30 heartbeats
+  assert.ok(r.committed, 'still stuck'); assert.equal(r.held, r.last)
+  assert.deepEqual(r.lines.map(x => [x.peer, x.match, x.last]), [['b', 11, 0]])
+})
+
+// The rejection names a log far shorter than the request asked about, so only the order of the requests shows that it is out of date.
+test('a late rejection from an older follower, sent before the last confirmation arrived, lowers nothing, in either order of arrival', async () => {
+  for (const first of ['confirmation', 'rejection']) {
+    const dir = mkdtempSync(join(tmpdir(), 'mr-fedlateold-')), ids = ['a', 'b', 'c'], nodes = {}, wire = [], lines = []
+    const flush = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)) }, clone = x => JSON.parse(JSON.stringify(x))
+    for (const id of ids) {
+      nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite'), {log: event => lines.push(event)}), timing: {heartbeat: 60000},
+        send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+      nodes[id].stopped = false
+    }
+    const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+    const old = x => { const r = clone(nodes[x.to].receive('a', x.m)); delete r.have; return r }
+    const answer = async (x, r = old(x)) => { x.ok(r); await flush() }
+    const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+    try {
+      a.term = 1; a.lead(); await flush()
+      while (wire.length) await answer(wire.shift())
+      for (let i = 0; i < 5; i++) a.propose({op: 'expire'}).catch(() => {})
+      await flush()
+      for (const x of take('c')) await answer(x)
+      await drop()   // b holds only the first entry
+      a.follow(a.term); a.term++; a.persist(); a.lead(); await flush()
+      const [late] = take('b'), rejection = old(late)
+      assert.deepEqual([rejection.ok, rejection.last, late.m.prevIdx > 2], [false, 1, true])
+      if (first === 'rejection') await answer(late, rejection)
+      for (let i = 0; i < 10; i++) {   // a heartbeat each, as the late request is still open
+        a.peer('b').sent = -Infinity; a.replicate('b'); await flush()
+        for (const x of take('b')) await answer(x)
+      }
+      assert.equal(a.peer('b').match, a.last, first + ' first')
+      if (first === 'confirmation') await answer(late, rejection)
+      assert.deepEqual([a.peer('b').match, b.last, lines.includes('follower_lost_entries'), a.alerts.size], [a.last, a.last, false, 0], first + ' first')
+    } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+  }
+})
+
+test('a late rejection that reports a shorter log, sent before the last confirmation arrived, lowers nothing, in either order of arrival', async () => {
+  for (const first of ['confirmation', 'rejection']) {
+    const dir = mkdtempSync(join(tmpdir(), 'mr-fedlate-')), ids = ['a', 'b', 'c', 'd', 'e'], nodes = {}, wire = [], lines = []
+    const flush = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)) }, clone = x => JSON.parse(JSON.stringify(x))
+    for (const id of ids) {
+      nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite'), {log: event => lines.push(event)}), timing: {heartbeat: 60000, compactAt: 6},
+        send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+      nodes[id].stopped = false
+    }
+    const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+    const answer = async (x, r = clone(nodes[x.to].receive('a', x.m))) => { x.ok(r); await flush() }
+    const tick = async p => { a.peer(p).sent = -Infinity; a.replicate(p); await flush() }
+    const propose = async n => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+    const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+    try {
+      a.term = 1; a.lead(); await flush()
+      while (wire.length) await answer(wire.shift())
+      await propose(4); await drop(); await tick('b'); await answer(take('b')[0]); await drop()   // b holds 1..5
+      await propose(1); await drop()
+      await tick('c'); await tick('d'); const early = [...take('c'), ...take('d')]
+      await propose(6); await drop()
+      await tick('b'); await tick('b'); const [full, late] = take('b')
+      const rejection = {term: 1, ok: false, last: 5, have: 5}   // made before the entries got there
+      if (first === 'confirmation') { await answer(full); for (const x of early) await answer(x); await answer(late, rejection) }
+      else { await answer(late, rejection); await answer(full); for (const x of early) await answer(x) }
+      for (let i = 0; i < 10; i++) for (const x of take('b')) { assert.equal(x.m.type, 'append', first + ' first: no snapshot'); await answer(x) }
+      assert.deepEqual([a.base >= 6, a.peer('b').match, b.last, lines.includes('follower_lost_entries'), a.alerts.size], [true, 12, 12, false, 0], first + ' first')
+    } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+  }
+})
+
+// Deliveries in random order, lost, repeated and very late, with no ledger ever damaged: nothing the scheduler counts may go missing.
+test('random schedules of drops, delays and repeats: no voter ever lacks an entry the scheduler counts there, and none is reported as having lost any', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedrand-')), ids = ['a', 'b', 'c'], seen = {snapshot: 0, rejected: 0}
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  try {
+    for (let seed = 1; seed <= 40; seed++) {
+      let s = seed; const rnd = n => (s = (s * 1103515245 + 12345) % 2147483648) % 65536 * n >> 16, pick = list => list.splice(rnd(list.length), 1)[0]
+      const nodes = {}, requests = [], replies = [], lines = []
+      for (const id of ids) {
+        nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, seed + id + '.sqlite'), {log: event => lines.push(event)}), timing: {heartbeat: 60000, compactAt: 4, batch: 3},
+          send: (to, m) => new Promise((ok, fail) => requests.push({to, m: clone(m), ok, fail}))})
+        nodes[id].stopped = false
+      }
+      const {a} = nodes, deliver = x => { const r = clone(nodes[x.to].receive('a', x.m)); if (x.m.type === 'snapshot') seen.snapshot++; if (!r.ok) seen.rejected++; return r }
+      const trace = [], check = step => { for (const p of ['b', 'c']) assert.ok(nodes[p].last >= a.peer(p).match, `seed ${seed} step ${step}: ${p} holds ${nodes[p].last}, counted ${a.peer(p).match}; ${trace.slice(-12).join(' ')}`) }
+      try {
+        a.term = 1; a.lead(); await flush()
+        for (let step = 0; step < 200; step++) {
+          const act = rnd(10), p = ids[1 + rnd(2)]
+          // now and then a new term, so the scheduler again assumes too much of its followers and is rejected, as after every election
+          if (rnd(40) === 0) { a.follow(a.term); a.term++; a.persist(); a.lead() }
+          else if (act === 0) a.propose({op: 'expire'}).catch(() => {})
+          else if (act === 1) { a.peer(p).sent = -Infinity; a.replicate(p) }
+          else if (act < 6 && requests.length) {
+            const x = pick(requests), fate = rnd(10)
+            trace.push(x.to + ':' + x.m.type + ':' + (x.m.prevIdx ?? x.m.idx) + '+' + (x.m.entries?.length ?? '') + ':' + fate)
+            if (fate === 0) x.fail(Error('lost'))
+            else if (fate === 1) { x.fail(Error('timed out')); requests.push({...x, ok: () => {}, fail: () => {}}) }   // given up on, delivered later
+            else { if (fate === 2) requests.push({...x, ok: () => {}, fail: () => {}}); replies.push({x, r: deliver(x)}) }
+          } else if (replies.length) { const {x, r} = pick(replies); if (rnd(10) === 0) x.fail(Error('reply lost')); else x.ok(r) }
+          await flush(); check(step)
+        }
+        assert.ok(!lines.includes('follower_lost_entries'), 'seed ' + seed)
+      } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } }
+    }
+    assert.ok(seen.snapshot > 20 && seen.rejected > 20, 'the schedules reach snapshots and rejections: ' + JSON.stringify(seen))
+  } finally { rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
 })
