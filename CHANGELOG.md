@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- New (federation, changed addresses): a member whose network address changed is found again on the local network by its verified SSH host key, and the link follows it without owner action. Tests in `tests/fedaddress.test.mjs`.
 - Fix (federation, lost ledger): a follower whose log ends before what it had confirmed (a restored or deleted ledger) could be rejected forever, stopping scheduling with two of three machines up. The scheduler now counts only what it still has and sends it a snapshot, logs `follower_lost_entries` at error level and lists it under `alerts` in `mr fed status`. For an older follower, which does not report where its log ends, the end named in a rejection is used when it is more than one entry short of what was asked.
 - Fix (federation, stalled and slow links): one unanswered request no longer blocks the heartbeats and entries behind it, so the scheduler keeps its role through a lost or slow request; a failed election is retried in seconds. A follower on a link slower than the heartbeat now gets the snapshot it needs, and a snapshot is never sent where installing it would drop entries that follower has confirmed. Tests in `tests/fedraft.test.mjs` and `tests/fednode.test.mjs`.
 - Fix (federation, responsiveness): requests to the governing daemon no longer block the member while a credential is read, and registration runs in a worker thread. Overlapping unlocks of one secret share one command (nothing is cached), and a project root has one registration at a time.

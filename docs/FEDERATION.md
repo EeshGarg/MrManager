@@ -64,6 +64,10 @@ On each machine (same `--cluster`, `--voters`, `--congress` everywhere):
 
 On the machine that can log in to the other over SSH, before `install`: `mr fed tunnel <other> <ssh target>`. It carries both directions and reconnects itself,
 also when ssh is still running but the link no longer works. `status` gives the reason under `peers.<node>.down`.
+**When an address changes (DHCP):** after two attempts that reach nobody, or another machine, the member looks on this machine's own private networks (/24 or
+smaller) for the SSH host key that was verified for that member, at most every 5 minutes, and connects there. The address is never the identity: the host key
+must be the original one, and requests are still signed with the member key. The log says `peer_moved`, without the address. This needs a private IPv4 address
+as the ssh target. Firewall rules and `from=` limits that name single addresses must still allow the new one.
 `mr fed status` shows `scheduler`, `peers.<node>.connected` and `quorum`.
 
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
