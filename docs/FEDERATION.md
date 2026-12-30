@@ -92,6 +92,9 @@ that code run `mr fed sync --apply` (below), with all its checks. Nothing of a n
 starts with `TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
 `mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the commit of the release, without local changes, and
 reaches the scheduler. It stops when no member is installed or running, or when the installed version cannot check signatures.
+The script itself is not checked by anything, so take it only from a commit that was: from a checkout that only `sync` moves, or from the folder `update-...` of an earlier run that said `UPDATED`.
+Without either, clone the repository with `git clone --no-checkout`, check the newest release tag by hand as in "The first signed release" ([HOURLY-RELEASES.md](HOURLY-RELEASES.md)), and only then
+`git checkout --detach <tag>`. Never run a copy from the tip of the branch, from a web page or from a message.
 
 **A member that ends by itself** is started again after 2 s, then 4, 8 and at most 15 s while its runs stay shorter than a minute. A longer run starts again at
 2 s. Each restart is a `restarting` line in `federation.log` (`exit`, `ran_ms`, `short_runs`, `wait_ms`, `next`). During the wait `mr fed status` says when the next
@@ -119,13 +122,21 @@ fast-forwards the checkout, installs the release and starts the member; how the 
   interrupted. `mr fed install` does not take this lock.
   Any trusted member can take the lock and keep renewing it, by a fault or on purpose. That only delays updates: it changes no member and stops no other work. The refusal names the
   task; the owner of the scheduler frees the lock there with `mr fed cancel <task>`. If that member takes it again, stop that member.
+  A lock that was asked for but never taken has no lease and never ends by itself, for example when a command died between the two steps: free it the same way.
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
   checkout are put back and the command ends with `E_ROLLED_BACK`. A new member that hangs is ended for that; no other process is. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
-- If the command itself is cut off (killed, power cut), the open update stays recorded in `federation-pending.json` in the state folder. The next `mr fed start`, `sync --apply` or start of the
-  supervisor (sign-in, boot task) settles it: the release stays if its member runs it and reaches the scheduler, within 90 s or 5 minutes at a start of the supervisor, and does not keep ending. Otherwise the
-  previous version and the checkout are put back. Until then `mr fed status` shows `pending_update` and `mr fed doctor` names it. The update lock of a killed command ends by itself after 15 minutes.
-  Not covered: a release so broken that not even `mr fed supervise` starts, or a cut in the moment between the two folder renames, when nothing is in the installed place. Then nothing starts by itself. Run
-  `node <installed folder>.previous\mr.mjs fed start` (or `.next`, whichever holds the previous version) once. The update from 0.19.0 to the first version with this record is not recorded yet.
+- If the command itself is cut off (killed, power cut), the open update stays recorded in `federation-pending.json` in the state folder. It is settled by the supervisor, within seconds if one
+  runs, otherwise when one starts (sign-in, boot task), or by the next `mr fed start` or `sync --apply`. The release stays if its member runs it: once it reaches the scheduler, or when it has run for
+  30 s without one, which is reported (`no_scheduler`; in `federation.log` as `update_recovery`) and can be the fault of machines that are off. If it does not run within 90 s (5 minutes under the
+  supervisor) or keeps ending, the previous version and the checkout are put back. If the previous version is gone too, the record is removed and the release stays (`not_possible`).
+  Until then `mr fed status` shows `pending_update` and `mr fed doctor` names it.
+- An update, its settling and `mr fed install` exclude each other on one machine: `E_BUSY`. The system frees that lock when the process ends, however it ends. A manual `mr fed install` that
+  succeeds also closes an open update. After `mr fed stop` nothing is settled until the next start.
+- Settling does not take the update lock of the cluster: it must also work without a scheduler. So for a moment two members can be restarting, one settling and one updating. The lease of a killed
+  command ends by itself after 15 minutes and usually covers that time.
+- Not covered: a release so broken that not even `mr fed supervise` starts, or a cut in the moment between the two folder renames, when nothing is in the installed place. If no supervisor is
+  running then, nothing starts by itself. Run `node <installed folder>.previous\mr.mjs fed start` (or `.next`, whichever holds the previous version) once. The update from 0.19.0 to the first version with
+  this record is not recorded yet.
 - Run it as the account that runs the member. The first version with `sync` must be installed the old way. Nothing runs `sync` or makes a release by itself.
 
 **Signed releases:** each machine has its own list of keys that may sign a release, in `federation-signers` in its configuration folder. Only its owner changes it, on that machine:

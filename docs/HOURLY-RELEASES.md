@@ -38,7 +38,7 @@ Update one machine at a time, in this order: machines that are not the scheduler
 3. `mr fed status` again on another machine: all voters connected, one scheduler. Only then start with the next machine. If this is not so, stop and repair it first.
 4. When all machines are done, report to the owner what shipped, what was left out, and which version each machine really runs: `commit` in `mr fed status` of that machine.
 
-`fed-update.ps1` does step 2 on a machine without a checkout.
+`fed-update.ps1` does step 2 on a machine without a checkout. How to get a copy that can be trusted: "Updating a member" in [FEDERATION.md](FEDERATION.md).
 
 ### The first signed release
 
