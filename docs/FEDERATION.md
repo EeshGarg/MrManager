@@ -156,11 +156,23 @@ Every line has `at`, `node` and `event`. Three events help tell a slow link from
 
 | Event | Logged when | Fields | Rate limit |
 |---|---|---|---|
-| `slow_request` | A consensus message or ping took over 2 s. `way: out` is the round trip of this member's request; `way: in` is the age of a peer's request when this member got to it (network or a busy member, and it includes the difference between the clocks). | `peer`, `way`, `type` (`prevote`, `vote`, `append`, `snapshot`, `ping` or `raft`), `ms`, `outcome` (`out` only: `ok` or an error code), `suppressed` | One line per peer and direction a minute |
+| `slow_request` | A consensus message or ping took over 2 s. `way: out` is the round trip of this member's request; `way: in` is how much older than usual a peer's request was when this member got to it (network or a busy member); a constant difference between the clocks does not count. | `peer`, `way`, `type` (`prevote`, `vote`, `append`, `snapshot`, `ping` or `raft`), `ms`, `outcome` (`out` only: `ok` or an error code), `suppressed` | One line per peer and direction a minute |
 | `slow_commit` | A write to the member's database took over 500 ms. The member waits for it. | `op` (for example `append`, `persist`, `snapshot`), `ms`, `suppressed` | One line per operation a minute |
-| `loop_lag` | The member's process was more than 1 s late for a 500 ms timer: a blocking step, or a starved or suspended process. | `ms`, and when known `last_step`, `last_step_ms`, `last_step_ago_ms`: the last synchronous step before it | None: one line per late timer |
+| `loop_lag` | The member's process was more than 1 s late for a 500 ms timer: a blocking step, or a starved or suspended process. | `ms`, and when known `last_step`, `last_step_ms`, `last_step_ago_ms`: the last synchronous step before it; `suppressed` | 5 s and more: none. Shorter: one line a minute |
+
+`follower_lost_entries` (`level: error`; `peer`, `match`: the entries the scheduler had counted there, `last`: where its log ends now) means a
+member lost entries it had confirmed, for example because its ledger was deleted or restored from an older copy. Earlier commits relied on that
+confirmation, so check the ledger. It is logged each time a loss is seen, and `mr fed status` on the scheduler lists it under `alerts` until that
+member process restarts. `mr fed board` and `mr fed doctor` on the scheduler show these alerts too, and its hourly report counts the event as an error.
 
 `suppressed` counts the lines left out since the previous one. Unanswered requests with no `loop_lag` on either side point at the path between the machines.
+
+## Known blocking steps
+
+These still run in the member's own process and can make it answer late. `loop_lag` shows when one does:
+
+- job file handling copies whole files synchronously (`copyFileSync` in `lib/fedjobs.mjs`);
+- the hourly repository scan lists folders synchronously, and records each repository as its own commit.
 
 ## Not implemented
 

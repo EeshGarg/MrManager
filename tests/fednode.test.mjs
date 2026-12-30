@@ -246,7 +246,7 @@ for (const [name, stall] of [['an 18 s', 18000], ['a 7 s', 7000]]) test(`separat
 }))
 
 test('a slow peer gives one log line per peer and direction, and a blocked event loop is recorded', async () => {
-  const t = await team(['a', 'b'], {opts: {slowMs: 200, lagMs: 300, lagEveryMs: 50}})
+  const t = await team(['a', 'b'], {opts: {slowMs: 200, lagMs: 300, lagAlwaysMs: 300, lagEveryMs: 50}})
   try {
     await until(() => t.leader(), 'scheduler')
     const l = t.leader(), f = Object.values(t.nodes).find(n => n !== l), keep = f.dispatch.bind(f)
@@ -738,7 +738,7 @@ test('hourly report: work, errors, recovery and machine use reach every member; 
 
 test('hourly report: the longest one fits the ledger rule of every version, and the ledger keeps 240; a wrapped or missing counter is not invented', async () => {
   const y = rep.newTally(0, null, {rx: 9 * 2 ** 20, tx: 0}), long = 'x'.repeat(96), id = 'p'.repeat(32)
-  for (const e of ['executor_error', 'work_error', 'timer_error', 'reconcile_refused', 'peer_down', 'tunnel_down', 'tunnel_stuck', 'message_unanswered']) for (let i = 0; i < 9; i++) rep.count(y, new Date(0).toISOString(), e, {task: long, peer: id, code: 'E' + 'X'.repeat(39), reason: 'user@host'})
+  for (const e of ['executor_error', 'work_error', 'timer_error', 'reconcile_refused', 'peer_down', 'tunnel_down', 'tunnel_stuck', 'message_unanswered', 'follower_lost_entries']) for (let i = 0; i < 9; i++) rep.count(y, new Date(0).toISOString(), e, {task: long, peer: id, code: 'E' + 'X'.repeat(39), reason: 'user@host'})
   const wide = {now: 3600000, version: '1', capacity: {cpu_load: null, cpu_logical: 8, mem_total: 100, mem_free: 25}, disks: Array(8).fill({name: id, free_gib: 1, total_gib: 1}), net: {rx: 2 * 2 ** 20, tx: null}, peers: [true, false], active: Array(99).fill({task: long, operation: long}), pending: {}}
   const b = rep.build({repos: 0}, y, wide); assert.ok(JSON.stringify(b).length <= rep.MAX_REPORT); assert.equal(b.last_errors.length, 5); assert.ok(!JSON.stringify(b).includes('user@host'))
   assert.equal(b.net.rx_mib, 2); assert.equal(b.net.tx_mib, null); assert.equal(b.cpu.avg_pct, null); assert.equal(b.ram.used_pct, 75)
@@ -809,7 +809,7 @@ test('one registration at a time for a project root; a repeat of a waiting one s
 })
 
 test('no text a peer chooses reaches a slow_request or loop_lag line', async () => {
-  const t = await team(['a'], {opts: {daemon: async () => ({}), slowMs: 0, slowEveryMs: 0}})
+  const t = await team(['a'], {opts: {daemon: async () => ({}), slowMs: -1, slowEveryMs: 0}})
   try {
     const a = t.nodes.a, type = m => { a.slow('b', 'in', m, 5); return t.logs.filter(x => x.event === 'slow_request').at(-1).type }
     assert.deepEqual(['prevote', 'vote', 'append', 'snapshot', 'peer text'].map(x => type({type: 'raft', m: {type: x}})), ['prevote', 'vote', 'append', 'snapshot', 'raft'])
@@ -826,4 +826,48 @@ test('a slow first write to a new data folder is logged and does not stop the me
   try {
     n = new FedNode({priv, dir, cfg, opts: {slowCommitMs: -1, log: x => logs.push(x)}}); assert.deepEqual(logs.map(x => [x.event, x.op]), [['slow_commit', 'set_genesis']])
   } finally { n?.store.close(); rmSync(dir, {recursive: true, force: true, maxRetries: 10, retryDelay: 100}) }
+})
+
+test('peers whose clocks differ by seconds give no slow_request line; a request that is late beyond that does', async () => {
+  const t = await team(['a'])
+  try {
+    const a = t.nodes.a, lines = () => t.logs.filter(x => x.event === 'slow_request')
+    for (let i = 0; i < 200; i++) { a.slow('b', 'in', {type: 'ping'}, 3400 + i % 7); a.slow('c', 'in', {type: 'ping'}, -3400 - i % 7) }
+    assert.deepEqual(lines(), [])
+    a.slow('b', 'in', {type: 'ping'}, 3400 + 2500); a.slow('c', 'in', {type: 'ping'}, -3400 + 2500)
+    assert.deepEqual(lines().map(x => [x.peer, x.way]), [['b', 'in'], ['c', 'in']])
+    for (const x of lines()) assert.ok(x.ms > 2400 && x.ms < 2600, 'the delay without the clock difference: ' + x.ms)
+  } finally { await t.end() }
+})
+
+test('short lags give one loop_lag line a minute with the number left out; a long one is always logged', async () => {
+  const t = await team(['a'], {opts: {lagMs: 100, lagAlwaysMs: 700, lagEveryMs: 20}})
+  try {
+    const lines = () => t.logs.filter(x => x.event === 'loop_lag')
+    const block = async ms => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); await sleep(100) }
+    for (let i = 0; i < 5; i++) await block(250)
+    assert.equal(lines().length, 1, 'one line for five short lags'); assert.equal(lines()[0].suppressed, 0)
+    await block(900)
+    assert.equal(lines().length, 2); assert.ok(lines()[1].ms >= 700); assert.ok(lines()[1].suppressed >= 4, 'left out: ' + lines()[1].suppressed)
+    await block(900)
+    assert.equal(lines().length, 3, 'a long lag is never left out')
+  } finally { await t.end() }
+})
+
+test('a voter that lost confirmed entries is listed in status', async () => {
+  const t = await team(['a'])
+  try {
+    const a = t.nodes.a
+    assert.deepEqual(a.status().alerts, [])
+    a.raft.alerts.set('b', {alert: 'follower_lost_entries', peer: 'b', match: 11, last: 0})
+    assert.deepEqual(a.status().alerts, [{alert: 'follower_lost_entries', peer: 'b', match: 11, last: 0}])
+  } finally { await t.end() }
+})
+
+test('a follower that lost confirmed entries counts as an error in the hourly report, with its name only', async () => {
+  const t = await team(['a'])
+  try {
+    const {a} = t.nodes, s = {...a.raft.peer('b'), match: 11}; a.raft.lost('b', s, 0)   // what the scheduler calls when it sees the loss
+    assert.equal(a.tally.errors.follower_lost_entries, 1); assert.deepEqual(a.tally.last.map(({at, ...e}) => e), [{error: 'follower_lost_entries', peer: 'b'}])
+  } finally { await t.end() }
 })

@@ -104,6 +104,14 @@ test('board --watch prints a row again only when it changed, with the time, and 
   assert.deepEqual(asked.filter(x => /records|tasks/.test(x)), ['0records', '0tasks', '4records', '4tasks'])
 })
 
+test('board and doctor show a member that lost confirmed ledger entries; without alerts, or from an older member, nothing is added', () => {
+  const x = snap(), cfg = {id: 'a', voters: ['a', 'b'], peers: {}}, ledger = s => linkChecks(s, cfg).filter(c => c.check === 'ledger'); const n = boardRows(x).length
+  assert.deepEqual(ledger(x.s), []); x.s.alerts = []; assert.equal(boardRows(x).length, n); assert.deepEqual(ledger(x.s), [])
+  x.s.alerts = [{alert: 'follower_lost_entries', peer: 'b', match: 11, last: 0}]
+  assert.equal(boardRows(x).length, n + 1); assert.deepEqual(boardRows(x).at(-1), {who: 'alert b', status: 'lost ledger entries it had confirmed', since: '-', version: '-', 'last contact': '-', 'waiting messages': '-', 'running work': '-'})
+  const [p] = ledger(x.s); assert.equal(p.state, 'problem'); assert.match(p.text, /^b had confirmed the ledger up to entry 11, but then its copy ended at 0$/); assert.match(p.fix, /on b/)
+})
+
 const only = (list, state) => list.filter(x => x.state === state)
 test('doctor: links, trust, voter flags, clock and messages: each problem names its fix', () => {
   const {s} = snap(), k = {key: 'K', url: 'http://127.0.0.1:1'}, cfg = {id: 'a', voters: ['a', 'b'], peers: {b: k, c: {...k, voter: true}, d: k}, tunnels: [{peer: 'd'}]}

@@ -231,6 +231,39 @@ test('a voter never grants two votes in one term, including to the node it belie
   } finally { n.stop(); store.close(); rmSync(dir, {recursive: true, force: true}) }
 })
 
+// The exception that lets a voter answer the node it believes is scheduler must not touch the two rules elections rest on.
+function voter(run) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedvoter-')), open = []
+  const make = () => {
+    const store = new RaftStore(join(dir, 'a.sqlite')), n = new Raft({id: 'a', voters: ['a', 'b', 'c'], store, timing: {heartbeat: 60000, electionMin: 60000}, send: async () => { throw Error('down') }})
+    n.stopped = false; open.push(() => { n.stop(); store.close() }); return n
+  }
+  try { run(make, () => open.pop()()) } finally { for (const f of open) f(); rmSync(dir, {recursive: true, force: true}) }
+}
+const ballot = (n, from, term, type = 'vote') => n.receive(from, {type, term, lastIdx: 0, lastTerm: 0}).granted
+const heardFrom = (n, from, term) => assert.equal(n.receive(from, {type: 'append', term, prevIdx: 0, prevTerm: 0, commit: 0, entries: []}).ok, true)
+
+test('a member that already voted for someone else in a term still refuses the scheduler it believes in, also after a restart', () => voter((make, close) => {
+  let n = make()
+  assert.equal(ballot(n, 'c', 5), true)
+  heardFrom(n, 'b', 5)
+  assert.equal(n.leader, 'b'); assert.equal(ballot(n, 'b', 5), false)
+  assert.equal(ballot(n, 'c', 5), false, 'nor c again while b is heard')
+  close(); n = make()
+  heardFrom(n, 'b', 5)
+  assert.equal(ballot(n, 'b', 5), false, 'the vote survives a restart')
+  assert.equal(ballot(n, 'b', 6), true, 'a new term is a new vote')
+}))
+
+test('a different candidate is refused while the old scheduler is believed alive, in any term, and its request changes nothing', () => voter(make => {
+  const n = make()
+  heardFrom(n, 'b', 5)
+  for (const term of [5, 6, 50]) for (const type of ['prevote', 'vote']) assert.equal(ballot(n, 'c', term, type), false, type + ' ' + term)
+  assert.deepEqual([n.term, n.leader], [5, 'b'], 'the term is not raised')
+  n.heard = -Infinity
+  assert.equal(ballot(n, 'c', 6), true, 'once the scheduler is silent')
+}))
+
 test('ledger rules: classification, fencing, expiry, retries, dedupe key, late results, new leader', () => {
   const st = newState(['a', 'b']); let i = 0, t = 1000
   const go = (c, dt = 0) => apply(st, {node: 'a', ...c, t: t += dt}, ++i)
@@ -448,3 +481,189 @@ test('while an append beyond the snapshot point hangs, the scheduler keeps its r
   for (let i = 0; i < 20; i++) { await h.tick('b'); for (const x of h.take('b')) await h.answer(x) }
   assert.equal(h.b.last, h.a.last)
 }, {electionMin: 200}))
+
+// Five voters, so what 'b' confirms is not yet committed: 'b' holds 1..12, the scheduler has committed and compacted 6.
+test('a stale rejection brings no snapshot to a voter that confirmed entries beyond it, and the exchange settles', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedstale-')), ids = ['a', 'b', 'c', 'd', 'e'], nodes = {}, wire = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  for (const id of ids) {
+    nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite')), timing: {heartbeat: 60000, compactAt: 6},
+      send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+    nodes[id].stopped = false
+  }
+  const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+  const answer = async (x, r = clone(nodes[x.to].receive('a', x.m))) => { x.ok(r); await flush(); await flush() }   // twice: a follow-up is sent one turn later
+  const tick = async p => { a.peer(p).sent = -Infinity; a.replicate(p); await flush() }
+  const propose = async n => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+  const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+  try {
+    a.term = 1; a.lead(); await flush()
+    while (wire.length) await answer(wire.shift())
+    await propose(5); await drop()
+    await tick('c'); await tick('d'); const early = [...take('c'), ...take('d')]
+    await propose(6); await drop()
+    await tick('b'); await tick('b'); const [full, late] = take('b')
+    await answer(full)
+    for (const x of early) await answer(x)
+    assert.deepEqual([a.base, a.applied, a.peer('b').match, b.last], [6, 6, 12, 12])
+    wire.splice(0)
+    await answer(late, {term: 1, ok: false, last: 1})   // answered before the entries got there, heard only now
+    let rounds = 0
+    for (let q = take('b'); q.length; q = take('b')) {
+      assert.ok(++rounds < 10, 'the exchange does not end')
+      for (const x of q) { assert.equal(x.m.type, 'append', 'no snapshot'); await answer(x) }
+      assert.ok(b.last >= a.peer('b').match, `b holds up to ${b.last}, the scheduler counts ${a.peer('b').match}`)
+    }
+    assert.deepEqual([b.last, a.peer('b').next], [12, 13])
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
+
+// Three voters, 'c' off. 'b' confirms entries of an earlier term, which are not committed by counting, and then loses its ledger.
+async function lostLedger({older = false} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedlost-')), ids = ['a', 'b', 'c'], nodes = {}, wire = [], lines = []
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  const make = (id, file = id) => nodes[id] = Object.assign(new Raft({id, voters: ids, store: new RaftStore(join(dir, file + '.sqlite'), {log: (event, d) => lines.push({event, ...d})}),
+    timing: {heartbeat: 60000, compactAt: 6, batch: 5}, send: (to, m) => new Promise((ok, fail) => wire.push({from: id, to, m: clone(m), ok, fail}))}), {stopped: false})
+  const answer = async x => { const r = clone(nodes[x.to].receive(x.from, x.m)); if (older) delete r.have; x.ok(r); await flush(); await flush() }
+  const pump = async (only, done = () => false) => {
+    for (let i = 0; i < 40 && wire.length && !done(); i++) for (const x of wire.splice(0)) if (only.includes(x.to)) await answer(x); else { x.fail(Error('off')); await flush() }
+  }
+  const propose = async (a, n) => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+  const lead = async a => { a.follow(a.term); a.term++; a.persist(); a.lead(); await flush() }
+  try {
+    ids.forEach(id => make(id))
+    const a = nodes.a
+    await lead(a); await pump(['b', 'c'])
+    await propose(a, 5); await pump(['b', 'c'])
+    await propose(a, 5); await pump([])                     // five entries reach nobody
+    await lead(a); await pump(['b'], () => a.peer('b').match === 11)
+    assert.deepEqual([a.base, a.commit, a.last, a.peer('b').match], [6, 6, 12, 11])
+    await pump([])
+    nodes.b.store.close(); make('b', 'b-empty')
+    await propose(a, 1)
+    for (let round = 0; round < 30 && a.commit < a.last; round++) {
+      a.peer('b').sent = -Infinity; a.replicate('b'); await flush()
+      for (const x of wire.splice(0)) if (x.to === 'b') await answer(x); else { x.fail(Error('off')); await flush() }
+    }
+    return {committed: a.commit === a.last, held: nodes.b.last, last: a.last, alerts: [...a.alerts?.values() ?? []], lines: lines.filter(l => l.event === 'follower_lost_entries')}
+  } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+}
+
+test('a follower that lost confirmed entries is seen to have, gets a snapshot, and the scheduler commits again; it stays reported', async () => {
+  const r = await lostLedger()
+  assert.ok(r.committed, 'still stuck'); assert.equal(r.held, r.last)
+  assert.deepEqual(r.lines, [{event: 'follower_lost_entries', level: 'error', peer: 'b', match: 11, last: 0}], 'one line, nothing from the entries')
+  assert.deepEqual(r.alerts.map(x => [x.alert, x.peer, x.match, x.last]), [['follower_lost_entries', 'b', 11, 0]])
+})
+
+test('an older follower, which sends no have, that lost its ledger while catching up gets a snapshot, and the scheduler commits again', async () => {
+  const r = await lostLedger({older: true})   // at most 30 heartbeats
+  assert.ok(r.committed, 'still stuck'); assert.equal(r.held, r.last)
+  assert.deepEqual(r.lines.map(x => [x.peer, x.match, x.last]), [['b', 11, 0]])
+})
+
+// The rejection names a log far shorter than the request asked about, so only the order of the requests shows that it is out of date.
+test('a late rejection from an older follower, sent before the last confirmation arrived, lowers nothing, in either order of arrival', async () => {
+  for (const first of ['confirmation', 'rejection']) {
+    const dir = mkdtempSync(join(tmpdir(), 'mr-fedlateold-')), ids = ['a', 'b', 'c'], nodes = {}, wire = [], lines = []
+    const flush = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)) }, clone = x => JSON.parse(JSON.stringify(x))
+    for (const id of ids) {
+      nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite'), {log: event => lines.push(event)}), timing: {heartbeat: 60000},
+        send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+      nodes[id].stopped = false
+    }
+    const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+    const old = x => { const r = clone(nodes[x.to].receive('a', x.m)); delete r.have; return r }
+    const answer = async (x, r = old(x)) => { x.ok(r); await flush() }
+    const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+    try {
+      a.term = 1; a.lead(); await flush()
+      while (wire.length) await answer(wire.shift())
+      for (let i = 0; i < 5; i++) a.propose({op: 'expire'}).catch(() => {})
+      await flush()
+      for (const x of take('c')) await answer(x)
+      await drop()   // b holds only the first entry
+      a.follow(a.term); a.term++; a.persist(); a.lead(); await flush()
+      const [late] = take('b'), rejection = old(late)
+      assert.deepEqual([rejection.ok, rejection.last, late.m.prevIdx > 2], [false, 1, true])
+      if (first === 'rejection') await answer(late, rejection)
+      for (let i = 0; i < 10; i++) {   // a heartbeat each, as the late request is still open
+        a.peer('b').sent = -Infinity; a.replicate('b'); await flush()
+        for (const x of take('b')) await answer(x)
+      }
+      assert.equal(a.peer('b').match, a.last, first + ' first')
+      if (first === 'confirmation') await answer(late, rejection)
+      assert.deepEqual([a.peer('b').match, b.last, lines.includes('follower_lost_entries'), a.alerts.size], [a.last, a.last, false, 0], first + ' first')
+    } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+  }
+})
+
+test('a late rejection that reports a shorter log, sent before the last confirmation arrived, lowers nothing, in either order of arrival', async () => {
+  for (const first of ['confirmation', 'rejection']) {
+    const dir = mkdtempSync(join(tmpdir(), 'mr-fedlate-')), ids = ['a', 'b', 'c', 'd', 'e'], nodes = {}, wire = [], lines = []
+    const flush = async () => { await new Promise(r => setImmediate(r)); await new Promise(r => setImmediate(r)) }, clone = x => JSON.parse(JSON.stringify(x))
+    for (const id of ids) {
+      nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, id + '.sqlite'), {log: event => lines.push(event)}), timing: {heartbeat: 60000, compactAt: 6},
+        send: (to, m) => new Promise((ok, fail) => wire.push({to, m: clone(m), ok, fail}))})
+      nodes[id].stopped = false
+    }
+    const {a, b} = nodes, take = to => wire.splice(0).filter(x => x.to === to || (wire.push(x), false))
+    const answer = async (x, r = clone(nodes[x.to].receive('a', x.m))) => { x.ok(r); await flush() }
+    const tick = async p => { a.peer(p).sent = -Infinity; a.replicate(p); await flush() }
+    const propose = async n => { for (let i = 0; i < n; i++) a.propose({op: 'expire'}).catch(() => {}); await flush() }
+    const drop = async () => { for (const x of wire.splice(0)) x.fail(Error('down')); await flush() }
+    try {
+      a.term = 1; a.lead(); await flush()
+      while (wire.length) await answer(wire.shift())
+      await propose(4); await drop(); await tick('b'); await answer(take('b')[0]); await drop()   // b holds 1..5
+      await propose(1); await drop()
+      await tick('c'); await tick('d'); const early = [...take('c'), ...take('d')]
+      await propose(6); await drop()
+      await tick('b'); await tick('b'); const [full, late] = take('b')
+      const rejection = {term: 1, ok: false, last: 5, have: 5}   // made before the entries got there
+      if (first === 'confirmation') { await answer(full); for (const x of early) await answer(x); await answer(late, rejection) }
+      else { await answer(late, rejection); await answer(full); for (const x of early) await answer(x) }
+      for (let i = 0; i < 10; i++) for (const x of take('b')) { assert.equal(x.m.type, 'append', first + ' first: no snapshot'); await answer(x) }
+      assert.deepEqual([a.base >= 6, a.peer('b').match, b.last, lines.includes('follower_lost_entries'), a.alerts.size], [true, 12, 12, false, 0], first + ' first')
+    } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+  }
+})
+
+// Deliveries in random order, lost, repeated and very late, with no ledger ever damaged: nothing the scheduler counts may go missing.
+test('random schedules of drops, delays and repeats: no voter ever lacks an entry the scheduler counts there, and none is reported as having lost any', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mr-fedrand-')), ids = ['a', 'b', 'c'], seen = {snapshot: 0, rejected: 0}
+  const flush = () => new Promise(r => setImmediate(r)), clone = x => JSON.parse(JSON.stringify(x))
+  try {
+    for (let seed = 1; seed <= 40; seed++) {
+      let s = seed; const rnd = n => (s = (s * 1103515245 + 12345) % 2147483648) % 65536 * n >> 16, pick = list => list.splice(rnd(list.length), 1)[0]
+      const nodes = {}, requests = [], replies = [], lines = []
+      for (const id of ids) {
+        nodes[id] = new Raft({id, voters: ids, store: new RaftStore(join(dir, seed + id + '.sqlite'), {log: event => lines.push(event)}), timing: {heartbeat: 60000, compactAt: 4, batch: 3},
+          send: (to, m) => new Promise((ok, fail) => requests.push({to, m: clone(m), ok, fail}))})
+        nodes[id].stopped = false
+      }
+      const {a} = nodes, deliver = x => { const r = clone(nodes[x.to].receive('a', x.m)); if (x.m.type === 'snapshot') seen.snapshot++; if (!r.ok) seen.rejected++; return r }
+      const trace = [], check = step => { for (const p of ['b', 'c']) assert.ok(nodes[p].last >= a.peer(p).match, `seed ${seed} step ${step}: ${p} holds ${nodes[p].last}, counted ${a.peer(p).match}; ${trace.slice(-12).join(' ')}`) }
+      try {
+        a.term = 1; a.lead(); await flush()
+        for (let step = 0; step < 200; step++) {
+          const act = rnd(10), p = ids[1 + rnd(2)]
+          // now and then a new term, so the scheduler again assumes too much of its followers and is rejected, as after every election
+          if (rnd(40) === 0) { a.follow(a.term); a.term++; a.persist(); a.lead() }
+          else if (act === 0) a.propose({op: 'expire'}).catch(() => {})
+          else if (act === 1) { a.peer(p).sent = -Infinity; a.replicate(p) }
+          else if (act < 6 && requests.length) {
+            const x = pick(requests), fate = rnd(10)
+            trace.push(x.to + ':' + x.m.type + ':' + (x.m.prevIdx ?? x.m.idx) + '+' + (x.m.entries?.length ?? '') + ':' + fate)
+            if (fate === 0) x.fail(Error('lost'))
+            else if (fate === 1) { x.fail(Error('timed out')); requests.push({...x, ok: () => {}, fail: () => {}}) }   // given up on, delivered later
+            else { if (fate === 2) requests.push({...x, ok: () => {}, fail: () => {}}); replies.push({x, r: deliver(x)}) }
+          } else if (replies.length) { const {x, r} = pick(replies); if (rnd(10) === 0) x.fail(Error('reply lost')); else x.ok(r) }
+          await flush(); check(step)
+        }
+        assert.ok(!lines.includes('follower_lost_entries'), 'seed ' + seed)
+      } finally { for (const n of Object.values(nodes)) { n.stop(); n.store.close() } }
+    }
+    assert.ok(seen.snapshot > 20 && seen.rejected > 20, 'the schedules reach snapshots and rejections: ' + JSON.stringify(seen))
+  } finally { rmSync(dir, {recursive: true, force: true, maxRetries: 5}) }
+})
