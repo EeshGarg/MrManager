@@ -23,9 +23,11 @@ test('without a verified key nothing is searched; a revoked key does not count',
 test('a key reported for an address that was not asked is ignored', async () => {
   assert.equal(await findPeer('10.9.0.8', {...world({'10.9.0.150': OTHER}).opts, scan: async () => `10.9.0.99 ${KEY}`}), null)
 })
-test('only small private networks of this machine are searched, without its own address', () => {
+test('only the small private network of the known address is searched, without this machine', async () => {
   const nic = (address, bits, extra = {}) => ({address, cidr: address + '/' + bits, family: 'IPv4', internal: false, ...extra})
-  const a = localAddresses({lan: [nic('10.9.0.2', 24)], virtual: [nic('172.20.0.1', 20)], lo: [nic('127.0.0.1', 8, {internal: true})], wan: [nic('8.8.8.8', 24)], six: [{address: 'fe80::1', cidr: 'fe80::1/64', family: 'IPv6', internal: false}]})
+  const nets = {lan: [nic('10.9.0.2', 24)], second: [nic('192.168.7.4', 24)], virtual: [nic('172.20.0.1', 20)], lo: [nic('127.0.0.1', 8, {internal: true})], wan: [nic('8.8.8.8', 24)], six: [{address: 'fe80::1', cidr: 'fe80::1/64', family: 'IPv6', internal: false}]}, a = localAddresses('10.9.0.8', nets)
+  assert.ok(a.every(x => x.startsWith('10.9.0.'))); for (const away of ['10.8.0.8', '172.20.0.9', '8.8.8.9']) assert.deepEqual(localAddresses(away, nets), [], 'not on that network: ' + away)
+  const w = world({}); assert.equal(await findPeer('10.9.0.8', w.opts), null); assert.deepEqual(w.seen, [])
   assert.equal(a.length, 253); assert.ok(a.includes('10.9.0.1') && a.includes('10.9.0.254')); assert.ok(!a.includes('10.9.0.2') && !a.includes('10.9.0.255'))
   assert.ok(isPrivate('172.31.0.1') && !isPrivate('172.32.0.1') && !isPrivate('10.0.0.999')); assert.deepEqual(splitTarget('u@10.9.0.8'), {user: 'u@', host: '10.9.0.8'})
 })
@@ -36,6 +38,14 @@ test('the link follows a moved member and still demands the original host key', 
   assert.deepEqual(asked, ['10.9.0.8']); assert.equal(runs[2].at(-1), 'u@10.9.0.51')
   assert.ok(runs[2].includes('HostKeyAlias=10.9.0.8') && runs[2].includes('StrictHostKeyChecking=yes')); assert.ok(!runs[0].some(a => a.startsWith('HostKeyAlias')))
   assert.equal(logs.filter(l => l[0] === 'peer_moved').length, 1); assert.ok(!JSON.stringify(logs).includes('10.9.0.51'), 'no address in the log')
+})
+test('back to the first address: at once when the search sees it there, and also when the search finds nothing', async () => {
+  for (const second of ['10.9.0.8', null]) {
+    const runs = [], answers = ['10.9.0.51', second]
+    const stop = tunnel(member(), T, {run: sshThatSays('No route to host', runs), search: 0, find: async () => answers.length ? answers.shift() : null})
+    try { await until(() => runs.length === 5, 'fifth attempt') } finally { stop() }
+    assert.deepEqual(runs.map(a => a.at(-1).split('.').at(-1)), ['8', '8', '51', '51', '8']); assert.ok(!runs[4].some(a => a.startsWith('HostKeyAlias')))
+  }
 })
 test('a refused login is not a move: no search', async () => {
   let asked = 0; const runs = []
