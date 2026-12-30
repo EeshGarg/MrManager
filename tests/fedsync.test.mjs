@@ -1,7 +1,7 @@
 // Which commit a member runs, and `mr fed sync` against real git repositories and a real installed member.
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync} from 'node:fs'
+import {appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs'
 import {execFileSync, spawn, spawnSync} from 'node:child_process'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
@@ -10,7 +10,7 @@ import {FedNode, makeIdentity} from '../lib/fednode.mjs'
 import {restore, supervise} from '../lib/fedcli.mjs'
 import {resolvePaths} from '../lib/paths.mjs'
 import {addSigner, listSigners, removeSigner, showSigners, signerOf} from '../lib/fedsign.mjs'
-import {SHARED, buildOf, clusterBlocks, compare, lock, pendingUpdate, readBuild, recover, sync, versionWarning, writeBuild} from '../lib/fedsync.mjs'
+import {SHARED, buildOf, clusterBlocks, compare, lock, pendingUpdate, readBuild, recover, sync, updateLock, versionWarning, writeBuild} from '../lib/fedsync.mjs'
 
 const REPO = resolve(import.meta.dirname, '..'), PARTS = ['lib', 'mr.mjs', 'council.mjs', 'package.json']
 const sleep = ms => new Promise(r => setTimeout(r, ms))
@@ -192,26 +192,24 @@ test('a job that starts between the check and the update stops the update before
 })
 
 test('an update that was cut off is finished when the release works, and otherwise taken back; a running one is left alone', async () => {
-  const r = repos(), app = join(r.dir, 'app'), file = join(r.dir, 'state', 'pending'), gone = spawnSync(process.execPath, ['-e', '']).pid, head = () => git(r.mine, 'rev-parse', 'HEAD'), calls = []
+  const r = repos(), app = join(r.dir, 'app'), file = join(r.dir, 'state', 'pending'), head = () => git(r.mine, 'rev-parse', 'HEAD'), calls = []
   const c2 = r.commit(); r.tag('fed-v1.0.0'); mkdirSync(app); writeFileSync(join(app, 'mr.mjs'), ''); let member, scheduling = true
   const build = commit => { writeBuild(app, {commit, dirty: false}); member = readBuild(app); return member.installed_at }, was = build(r.first); await sleep(20)
-  const cut = (o = {}) => { mkdirSync(join(r.dir, 'state'), {recursive: true}); writeFileSync(file, JSON.stringify({release: 'fed-v1.0.0', commit: c2, previous: {commit: r.first, installed_at: was}, source: r.mine, checkout: r.first, pid: gone, ...o})); git(r.mine, 'merge', '-q', '--ff-only', 'origin/' + SHARED) }
+  const cut = (o = {}) => { mkdirSync(join(r.dir, 'state'), {recursive: true}); writeFileSync(file, JSON.stringify({release: 'fed-v1.0.0', commit: c2, previous: {commit: r.first, installed_at: was}, source: r.mine, checkout: r.first, ...o})); git(r.mine, 'merge', '-q', '--ff-only', 'origin/' + SHARED) }
   const local = async m => ({ping: member, status: {id: 'a', commit: member.commit, running: [], scheduling, quorum: {need: 1, voters_connected: 1}, members: {voters: ['a'], learners: []}}, tasks: [], hold: {busy: false}, propose: m.cmd?.op === 'claim' ? {ok: true, task: {id: 'l', fence: 1}} : {ok: true}})[m.type]
   const go = (o = {}) => recover({file, app, local, begin: async () => { calls.push('begin') }, restore: async when => { calls.push(when) }, verifyMs: 0, ...o})
   try {
     git(r.mine, 'fetch', '-q', 'origin'); assert.equal(await go(), null, 'nothing is open')
     cut(); assert.equal(pendingUpdate(file).live, false); let x = await go(); assert.equal(x.recovered, 'rolled_back'); assert.equal(x.commit, r.first); assert.deepEqual(calls.splice(0), [was]); assert.equal(head(), r.first, 'the checkout too'); assert.equal(existsSync(file), false)
     build(c2); cut(); x = await go(); assert.deepEqual([x.recovered, x.commit], ['finished', c2]); assert.deepEqual(calls.splice(0), ['begin']); assert.equal(head(), c2); assert.equal(existsSync(file), false)
-    scheduling = false; cut(); x = await go(); assert.equal(x.recovered, 'rolled_back'); assert.match(x.why, /does not reach the scheduler/); assert.deepEqual(calls.splice(0), ['begin', was]); assert.equal(head(), r.first)
-    cut({pid: process.ppid}); assert.equal(pendingUpdate(file).live, true); assert.equal(await go(), null, 'its process still runs'); assert.deepEqual(calls, [])
-    const past = new Date(Date.now() - 180000); utimesSync(file, past, past); assert.equal(pendingUpdate(file).live, false, 'nobody touches it any more: the number belongs to another process')
-    cut({pid: process.pid}); assert.equal(pendingUpdate(file).live, false, 'the number now belongs to this very process')
+    member = {...member, commit: B}; cut(); x = await go(); assert.equal(x.recovered, 'rolled_back'); assert.match(x.why, /the member runs bbbbbbb/); assert.deepEqual(calls.splice(0), ['begin', was]); assert.equal(head(), r.first); build(c2)
+    cut(); let free = updateLock(file); assert.equal(updateLock(file), null, 'one holder'); assert.equal(pendingUpdate(file).live, true); assert.equal(await go(), null, 'somebody is at it'); assert.deepEqual(calls, []); free(); assert.equal(pendingUpdate(file).live, false)
     cut(); const two = await Promise.all([go(), go()]); assert.equal(two.filter(Boolean).length, 1, 'only one of two commands takes it'); calls.length = 0
-    cut(); assert.equal(await go({ctl: {stop: true}}), null); assert.deepEqual([pendingUpdate(file).live, pendingUpdate(file).commit], [false, c2], 'given up: kept for the next start'); calls.length = 0
-    cut(); await assert.rejects(go({restore: async () => { throw Error('no folder') }}), /no folder/); assert.equal(pendingUpdate(file).live, false, 'kept'); rmSync(file)
+    scheduling = false; cut(); assert.equal(await go({ctl: {stop: true}}), null); assert.deepEqual([pendingUpdate(file).live, pendingUpdate(file).commit], [false, c2], 'given up: kept for the next start'); calls.length = 0
+    build(B); cut(); await assert.rejects(go({restore: async () => { throw Error('no folder') }}), /no folder/); assert.equal(pendingUpdate(file).live, false, 'kept'); rmSync(file)
     // sync itself: the record exists while it works, and is gone when it has ended either way.
     git(r.mine, 'reset', '-q', '--hard', r.first); build(r.first); scheduling = true; let open = null
-    const up = install => sync({source: r.mine, app, signers: r.signers, pending: file, local, install, restore: async () => { build(r.first) }, apply: true, verifyMs: 0})
+    const up = async install => { free = updateLock(file); try { return await sync({source: r.mine, app, signers: r.signers, pending: file, local, install, restore: async () => { build(r.first) }, apply: true, verifyMs: 0}) } finally { free() } }
     await assert.rejects(up(async () => { open = pendingUpdate(file); throw Error('broken') })); assert.deepEqual([open.live, open.release, open.commit, open.checkout, open.previous.commit], [true, 'fed-v1.0.0', c2, r.first, r.first])
     build(r.first); await assert.rejects(up(async () => { build(c2); scheduling = false }), e => ['E_ROLLED_BACK', 'E_INTERNAL'].includes(e.code)); scheduling = true; git(r.mine, 'reset', '-q', '--hard', r.first); build(r.first); rmSync(file, {force: true})
     assert.equal((await up(async () => { build(c2) })).applied, true); assert.equal(existsSync(file), false)
@@ -227,7 +225,7 @@ test('after a crash during an update the supervisor puts the previous version ba
     for (const [where, crashes, code, verifyMs] of [['.previous', 2, 3, 1500], ['.previous', 3, 0, 300000], ['.next', 0], ['', 0]]) {   // the release is in place and keeps ending, with an error or cleanly; cut off between the two renames; not replaced yet
       for (const s of ['', '.previous', '.next']) rmSync(app + s, {recursive: true, force: true})
       put(app + where, A); await sleep(20); if (where === '.previous') put(app, B)
-      mkdirSync(p.state, {recursive: true}); writeFileSync(file, JSON.stringify({release: 'fed-v1.0.0', commit: B, previous: {commit: A, installed_at: readBuild(app + where).installed_at}, source: root, checkout: B, pid: null}))
+      mkdirSync(p.state, {recursive: true}); writeFileSync(file, JSON.stringify({release: 'fed-v1.0.0', commit: B, previous: {commit: A, installed_at: readBuild(app + where).installed_at}, source: root, checkout: B}))
       const ran = []; await supervise(p, {verifyMs, pause: () => sleep(1000), run: async () => { ran.push(readBuild(app).commit); return ran.at(-1) === B ? code : 0 }})
       assert.equal(ran.at(-1), A, where + ': the previous version runs'); assert.equal(ran.filter(c => c === A).length, 1); assert.ok(ran.length > crashes / 2); assert.equal(existsSync(file), false); assert.equal(readBuild(app).commit, A)
       assert.match(readFileSync(join(p.logs, 'federation.log'), 'utf8').trim().split('\n').findLast(l => l.includes('update_recovery')), /"recovered":"rolled_back"/)
