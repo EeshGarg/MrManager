@@ -224,11 +224,11 @@ test('after a crash during an update the supervisor puts the previous version ba
   process.env.MR_SECRET_BACKEND = 'file'
   try {
     const x = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO, 'mr.mjs'), 'fed', 'init', '--id', 'solo', '--cluster', 'c', '--voters', 'solo', '--congress', 'solo', '--port', String(await port())], {env: {...process.env, MR_ROOT: root}, windowsHide: true}); assert.equal(x.status, 0)
-    for (const [where, crashes] of [['.previous', 2], ['.next', 0], ['', 0]]) {   // the release is in place and keeps ending; cut off between the two renames; not replaced yet
+    for (const [where, crashes, code, verifyMs] of [['.previous', 2, 3, 1500], ['.previous', 3, 0, 300000], ['.next', 0], ['', 0]]) {   // the release is in place and keeps ending, with an error or cleanly; cut off between the two renames; not replaced yet
       for (const s of ['', '.previous', '.next']) rmSync(app + s, {recursive: true, force: true})
       put(app + where, A); await sleep(20); if (where === '.previous') put(app, B)
       mkdirSync(p.state, {recursive: true}); writeFileSync(file, JSON.stringify({release: 'fed-v1.0.0', commit: B, previous: {commit: A, installed_at: readBuild(app + where).installed_at}, source: root, checkout: B, pid: null}))
-      const ran = []; await supervise(p, {verifyMs: 1500, pause: () => sleep(1000), run: async () => { ran.push(readBuild(app).commit); return ran.at(-1) === B ? 3 : 0 }})
+      const ran = []; await supervise(p, {verifyMs, pause: () => sleep(1000), run: async () => { ran.push(readBuild(app).commit); return ran.at(-1) === B ? code : 0 }})
       assert.equal(ran.at(-1), A, where + ': the previous version runs'); assert.equal(ran.filter(c => c === A).length, 1); assert.ok(ran.length > crashes / 2); assert.equal(existsSync(file), false); assert.equal(readBuild(app).commit, A)
       assert.match(readFileSync(join(p.logs, 'federation.log'), 'utf8').trim().split('\n').findLast(l => l.includes('update_recovery')), /"recovered":"rolled_back"/)
     }
@@ -269,19 +269,21 @@ test('a real member: sync installs the release and proves it runs; a release tha
     const up = mr('sync', '--apply'); assert.equal(up.applied, true, JSON.stringify(up)); assert.equal(up.previous, r.first); assert.equal(mr('status').commit, c2); assert.equal(at(), c2)
     assert.equal(mr('sync', '--apply').up_to_date, true)
     // The command is killed when the new version is in place: the next start finishes the update.
+    // A supervisor that the killed command had started may settle it first.
+    const settled = () => until(() => !existsSync(join(root, 'state', 'federation-pending.json')) && !mr('status').pending_update, 'settled', 60000)
     const kill = async want => {
       const c = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(r.mine, 'mr.mjs'), 'fed', 'sync', '--apply'], {env, stdio: 'ignore', windowsHide: true}), ended = new Promise(ok => c.once('exit', ok))
       await until(() => readBuild(join(root, 'app', 'federation')).commit === want, 'installed', 120000); c.kill('SIGKILL'); await ended
     }
     const c2b = r.commit(); r.tag('fed-v1.0.1'); await kill(c2b); assert.equal(existsSync(join(root, 'state', 'federation-pending.json')), true)
-    const seen = mr('status'); assert.ok(seen.pending_update?.running_now === false || /was cut off: mr fed start/.test(seen.error?.message), JSON.stringify(seen)); const fin = mr('start'); assert.deepEqual([fin.recovered, fin.commit], ['finished', c2b], JSON.stringify(fin)); assert.equal(mr('status').pending_update, undefined); assert.equal(at(), c2b)
+    const seen = mr('status'); assert.ok(seen.pending_update?.release === 'fed-v1.0.1' || /update to fed-v1\.0\.1 (was cut off, and mr fed start|is running or being settled)/.test(seen.error?.message), JSON.stringify(seen)); const fin = mr('start'); assert.deepEqual([fin.recovered ?? 'finished', fin.commit], ['finished', c2b], JSON.stringify(fin)); await settled(); assert.equal(at(), c2b)
     // The lease of the killed command still runs: its owner may cancel it.
     const free = () => until(() => { if (!mr('status').scheduling) return false; const held = mr('tasks').filter(x => x.kind === 'member_update' && ['queued', 'claimed'].includes(x.state)); for (const x of held) mr('cancel', x.id); return !held.length }, 'the lock is free', 60000)
     await free()
     // A version whose member ends at once.
     writeFileSync(join(r.dev, 'lib', 'fedcli.mjs'), readFileSync(join(r.dev, 'lib', 'fedcli.mjs'), 'utf8').replace("case 'run': return runNode(paths)", "case 'run': process.exit(0)")); const c3 = r.commit(); r.tag('fed-v1.1.0')
     const bad = mr('sync', '--apply'); assert.equal(bad.error?.code, 'E_ROLLED_BACK', JSON.stringify(bad)); await until(() => mr('status').scheduling, 'scheduler', 60000); assert.equal(mr('tasks').some(x => x.kind === 'member_update' && ['queued', 'claimed'].includes(x.state)), false, 'the lock is free after a rollback'); assert.equal(at(), c2b); assert.notEqual(c3, c2b)
-    await kill(c3); await sleep(1000); const back = mr('start'); assert.deepEqual([back.recovered, back.commit], ['rolled_back', c2b], JSON.stringify(back)); assert.equal(at(), c2b)
+    await kill(c3); await sleep(1000); const back = mr('start'); assert.deepEqual([back.recovered ?? 'rolled_back', back.commit], ['rolled_back', c2b], JSON.stringify(back)); await settled(); assert.equal(at(), c2b)
     await free(); const s = mr('status'); assert.equal(s.commit, c2b); await until(() => mr('status').nodes.solo.commit === c2b, 'recorded'); assert.equal(mr('tasks').some(x => x.kind === 'member_update' && ['queued', 'claimed'].includes(x.state)), false, 'the lock is free')
   } finally {
     mr('stop'); await sleep(2500)

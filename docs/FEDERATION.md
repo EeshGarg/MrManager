@@ -122,7 +122,7 @@ fast-forwards the checkout, installs the release and starts the member; how the 
 - The update counts only if the member answers within 90 s with the commit of the release and reaches the scheduler. Otherwise the previous installed version and the
   checkout are put back and the command ends with `E_ROLLED_BACK`. A new member that hangs is ended for that; no other process is. If going back fails too, it ends with `E_INTERNAL` and says what is left to do.
 - If the command itself is cut off (killed, power cut), the open update stays recorded in `federation-pending.json` in the state folder. The next `mr fed start`, `sync --apply` or start of the
-  supervisor (sign-in, boot task) settles it: the release stays if its member runs it and reaches the scheduler, within 90 s or 5 minutes at a start of the supervisor. Otherwise the
+  supervisor (sign-in, boot task) settles it: the release stays if its member runs it and reaches the scheduler, within 90 s or 5 minutes at a start of the supervisor, and does not keep ending. Otherwise the
   previous version and the checkout are put back. Until then `mr fed status` shows `pending_update` and `mr fed doctor` names it. The update lock of a killed command ends by itself after 15 minutes.
   Not covered: a release so broken that not even `mr fed supervise` starts, or a cut in the moment between the two folder renames, when nothing is in the installed place. Then nothing starts by itself. Run
   `node <installed folder>.previous\mr.mjs fed start` (or `.next`, whichever holds the previous version) once. The update from 0.19.0 to the first version with this record is not recorded yet.
