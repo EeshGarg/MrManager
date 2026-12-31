@@ -15,7 +15,8 @@ const tempChannel = () => {
 const files = (dir, sub) => readdirSync(join(dir, sub)).sort()
 
 test('SUBDIRS lists the nine channel folders and ensureChannel creates them', () => {
-  assert.deepEqual(SUBDIRS, ['announcements', 'proposals', 'acknowledgements', 'requests', 'responses', 'compatibility', 'status', 'mrm', 'mrsk'])
+  assert.deepEqual(SUBDIRS, ['announcements', 'proposals', 'acknowledgements', 'requests', 'responses', 'compatibility', 'status', 'mrm'])
+  assert.throws(() => publish(mkdtempSync(join(tmpdir(), 'ch-')), 'mrsk', {from: 'x', kind: 'k'}), err => err.code === 'E_ARGUMENT', 'no restricted-compartment folder in the shared channel')
   const t = tempChannel()
   try {
     for (const sub of SUBDIRS) assert.ok(existsSync(join(t.dir, sub)), sub)
@@ -144,14 +145,14 @@ test('readNew skips .tmp files, oversize files and returns sorted names', () => 
 test('read returns bounded content and rejects path tricks', () => {
   const t = tempChannel()
   try {
-    const r = publish(t.dir, 'mrsk', {from: 'mrsk', kind: 'k', title: 'long', body: 'z'.repeat(200)})
-    const small = read(t.dir, 'mrsk', r.name, 50)
+    const r = publish(t.dir, 'mrm', {from: 'mrsk', kind: 'k', title: 'long', body: 'z'.repeat(200)})
+    const small = read(t.dir, 'mrm', r.name, 50)
     assert.equal(small.text.length, 50)
     assert.equal(small.truncated, true)
-    const full = read(t.dir, 'mrsk', r.name)
+    const full = read(t.dir, 'mrm', r.name)
     assert.equal(full.truncated, false)
     assert.ok(full.text.includes('# long'))
-    assert.throws(() => read(t.dir, 'mrsk', '..\\x'), err => err.code === 'E_ARGUMENT')
+    assert.throws(() => read(t.dir, 'mrm', '..\\x'), err => err.code === 'E_ARGUMENT')
     assert.throws(() => read(t.dir, 'nope', r.name), err => err.code === 'E_ARGUMENT')
   } finally { t.cleanup() }
 })
