@@ -2,7 +2,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {execFile} from 'node:child_process'
-import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync} from 'node:fs'
+import {mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync} from 'node:fs'
 import {createServer as httpServer} from 'node:http'
 import {createServer} from 'node:net'
 import {tmpdir} from 'node:os'
@@ -119,7 +119,7 @@ test('doctor: links, trust, voter flags, clock and messages: each problem names 
   assert.match(fixFor('last ssh exit: Permission denied (publickey)'), /tunnel-key/); assert.match(fixFor('Host key verification failed.'), /host key/)
   assert.match(fixFor('ssh: connect to host x port 22: Connection timed out'), /is on, awake/); assert.match(fixFor('E_NO_FORWARD'), /link port/)
   assert.match(fixFor('the reply is not signed by the expected node'), /mr fed key/); assert.match(fixFor('not trusted', {trusted: false}), /mr fed trust d/)
-  assert.match(fixFor('the reply is not signed by the expected node', {}, {d: {ms: 400000}}), /clock/)
+  assert.match(fixFor('the reply is not signed by the expected node', {}, {d: {ms: null, unsigned_ms: 400000}}), /compare the clocks/)
   assert.equal(doctorText([{check: 'links', state: 'ok', text: 'one\r\ntwo\x1b[2J'}]).split('\n').length, 3, 'a reason from ssh stays on one line')
   const lost = snap().s; Object.assign(lost, {scheduling: false, scheduler: null})
   assert.match(only(linkChecks(lost, cfg), 'problem').find(x => x.check === 'scheduler').text, /2 of 3 voters are connected here and 2 are needed/)
@@ -130,6 +130,7 @@ test('doctor: links, trust, voter flags, clock and messages: each problem names 
   assert.deepEqual(only(trustChecks(s, {...cfg, voters: ['a', 'b', 'd'], peers: {b: k, c: k, e: k}}), 'problem').map(x => x.text), ['d belongs to the federation but is not trusted here', 'e is trusted here but does not belong to the federation'])
 
   assert.deepEqual(clockChecks(s, {b: {ms: 700}, c: {ms: -90000}, d: {ms: null}}).map(x => x.state), ['ok', 'problem', 'unknown'])
+  const claimed = clockChecks(s, {c: {ms: null, unsigned_ms: 600000}})[1]; assert.equal(claimed.state, 'unknown', 'nobody signed it'); assert.match(claimed.text, /not confirmed.* 600 s ahead/)
   assert.match(clockChecks(s, {c: {ms: -90000}})[1].text, /c is 90 s behind/); assert.ok(clockChecks(s, null).every(x => x.state === 'unknown'), 'an older member cannot measure')
 
   const sent = snap(); sent.s.unanswered = [{key: KEY(1), to: 'b', state: 'delivered', minutes: 25, cause: 'the machine has it; nobody there has read it'}, {key: KEY(4), to: 'd', state: 'sent', minutes: 30, cause: 'the machine is not connected'}]
@@ -138,14 +139,20 @@ test('doctor: links, trust, voter flags, clock and messages: each problem names 
 })
 
 test('doctor: how the member started, whether it comes back, disk and memory', () => {
-  const task = o => ({enabled: true, logon: 2, boot: true, repeats: true, result: 0x41301, ...o}), chain = (session, ...names) => names.map(name => ({name, session}))
-  const go = (p, key = 'dpapi-machine') => startChecks({task: null, run: false, chain: chain(0, 'node.exe', 'node.exe', 'svchost.exe'), ...p}, {key, running: true}).map(x => `${x.state} ${x.text}`)
+  const ENTRY = 'C:\\Apps\\federation\\mr.mjs', NODE = 'C:\\Program Files\\nodejs\\node.exe', cmd = (entry = ENTRY, node = NODE) => `"${node}" --disable-warning=ExperimentalWarning "${entry}" fed supervise`, RUN = 'conhost.exe --headless ' + cmd()
+  const task = o => ({command: cmd(), enabled: true, logon: 2, boot: true, repeats: true, result: 0x41301, ...o}), chain = (session, ...names) => names.map(name => ({name, session}))
+  const go = (p, key = 'dpapi-machine') => startChecks({task: null, run: false, chain: chain(0, 'node.exe', 'node.exe', 'svchost.exe'), ...p}, {key, running: true, entry: ENTRY, exists: f => [ENTRY, NODE].includes(f)}).map(x => `${x.state} ${x.text}`)
   let r = go({task: task()}); assert.match(r[0], /^ok started by the boot task; it is restarted/); assert.match(r[1], /^ok by itself when the computer starts, without a login, and a regular check/)
   assert.match(go({task: task({result: 0x41303})})[1], /^ok .*not proved/); assert.match(go({task: task({result: -2147023781})})[1], /^problem .*0x8007045B/i)
   assert.match(go({task: task({enabled: false})})[1], /^problem .*disabled/); assert.match(go({task: task({boot: false})})[1], /^problem .*does not start/); assert.match(go({task: task({logon: 3})})[1], /^problem/)
   assert.match(go({task: task()}, 'dpapi')[1], /^problem .*opens only after sign-in/); assert.match(go({task: 'denied'})[1], /^unknown a boot task exists/); assert.match(go({task: 'failed'})[1], /^unknown Windows did not say/)
-  r = go({run: true, chain: chain(1, 'node.exe', 'node.exe', 'conhost.exe')}, 'dpapi'); assert.match(r[0], /^ok started at sign-in/); assert.match(r[1], /^ok when this account signs in, not before/)
-  assert.match(go({run: true})[1], /^problem only when its account signs in/); assert.match(go({})[1], /^problem nothing starts this member again/)
+  // Something starts, but not this member.
+  for (const [command, re] of [[cmd('C:\\old checkout\\mr.mjs'), /starts C:\\old checkout\\mr\.mjs and not the installed member/], [cmd(ENTRY, 'C:\\gone\\node.exe'), /uses C:\\gone\\node\.exe, which is not there/], [cmd().replace('supervise', 'status'), /does not start the member/], ['"C:\\x.exe" ', /does not start the member/]]) {
+    for (const x of [go({task: task({command})})[1], go({run: 'conhost.exe --headless ' + command}, 'dpapi')[1]]) { assert.match(x, /^problem /); assert.match(x, re) }
+  }
+  assert.match(go({task: task({command: null})})[1], /^unknown .*could not be read/); assert.match(go({task: task({command: cmd(ENTRY.toUpperCase().replaceAll('\\', '/'))})}, 'dpapi-machine')[1], /which is not there/, 'the same place, written otherwise')
+  r = go({run: RUN, chain: chain(1, 'node.exe', 'node.exe', 'conhost.exe')}, 'dpapi'); assert.match(r[0], /^ok started at sign-in/); assert.match(r[1], /^ok when this account signs in, not before/)
+  assert.match(go({run: RUN})[1], /^problem only when its account signs in/); assert.match(go({})[1], /^problem nothing starts this member again/)
   assert.match(go({chain: chain(0, 'node.exe', 'node.exe', 'cmd.exe', 'sshd.exe')})[0], /^ok started over an SSH session, and may end/)
   assert.match(go({chain: chain(1, 'node.exe', 'powershell.exe')})[0], /^problem .*Nothing restarts it/); assert.match(go({chain: []})[0], /^unknown/)
   assert.equal(startChecks(null, {})[0].state, 'unknown')
@@ -185,9 +192,15 @@ test('the commands against running members: real output, a wrong clock is found,
     const was = facts(), table = await mr('board'), text = await mr('doctor')
     assert.equal(facts(), was, 'neither command changed the ledger, the read marks, the outbox or the configuration')
     assert.match(table, /member a +up, .*1 unread/); assert.match(table, /member b +up, /); assert.match(table, /link a-b +connected +\d{4}-/); assert.match(table, /link a-late +never connected/)
-    assert.match(text, /OK +clock +b: same time/); assert.match(text, /PROBLEM +clock +late is (599|600|601) s ahead/); assert.match(text, /1 message for this machine not read/); assert.match(text, /Nothing was changed\.\s*$/)
+    assert.match(text, /OK +clock +b: same time/); assert.match(text, /UNKNOWN +clock +late: not confirmed\. An answer without a signature says it is (599|600|601) s ahead/); assert.match(text, /1 message for this machine not read/); assert.match(text, /Nothing was changed\.\s*$/)
+    const real = other.dispatch.bind(other), says = f => { other.dispatch = async (from, m, ...x) => { const r = await real(from, m, ...x); return m.type === 'ping' ? f(r) : r } }
+    says(r => ({...r, now: r.now + 90000})); const far = (await a.clocks()).b; assert.ok(Math.abs(far.ms - 90000) < 3000, 'the signed time counts, not the header: ' + JSON.stringify(far))
+    says(({now, ...r}) => r); const older = (await a.clocks()).b; assert.ok(Math.abs(older.ms) < 3000, 'an older version sends no time'); other.dispatch = real
+    const forged = (await a.clocks()).late; assert.equal(forged.ms, null); assert.ok(forged.unsigned_ms > 590000)
     const list = await doctor({paths, cfg: {...cfg, roots: {}}, connect: () => { throw Error('damaged') }, version: '1', task: 'x'})
     assert.match(list[0].text, /key cannot be read/); assert.ok(list.filter(x => x.state === 'problem').every(x => x.fix)); assert.match(doctorText(list), /Fix: restore the key file/)
+    mkdirSync(paths.state, {recursive: true}); writeFileSync(join(paths.state, 'federation-pending.json'), JSON.stringify({release: 'fed-v1.0.0', pid: null}))
+    assert.match(await mr('doctor'), /PROBLEM +update +the update to fed-v1\.0\.0 was cut off\r?\n +Fix: here: mr fed start/)
     utimesSync(configFile(paths), new Date(Date.now() + 5000), new Date(Date.now() + 5000))
     assert.match(await mr('doctor'), /settings were changed after it started/)
   } finally {

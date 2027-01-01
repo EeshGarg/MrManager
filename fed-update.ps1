@@ -1,20 +1,32 @@
-# Updates the federation member on this machine from the public federation branch, then shows the newest task another member sent and, only
-# if the owner says yes, opens Claude Code on it. Touches no other checkout, no daemon and no running job. See docs/FEDERATION.md.
+# Updates the federation member on this machine to the newest signed release, then shows the newest task another member sent and, only if the owner says
+# yes, opens Claude Code on it. It downloads into its own folder and lets "mr fed sync --apply" do the update, with all its checks: allowed signer, quorum,
+# one member at a time, scheduling afterwards, and back to the previous version if that fails. See docs/FEDERATION.md.
 $repo = 'https://github.com/EeshGarg/MrManager.git'; $branch = 'rapid-fire/integration/federation'
 $src = Join-Path $env:LOCALAPPDATA ('MrManager-federation-src\update-' + (Get-Date -Format yyyyMMdd-HHmmss))
-git clone -q --depth 1 -b $branch $repo $src
-if (-not (Test-Path -LiteralPath (Join-Path $src 'mr.mjs'))) { Write-Host 'STOPPED: the download failed (see above).' -ForegroundColor Red; return }
-Set-Location -LiteralPath $src
-$want = "$(git rev-parse HEAD)".Trim()
+$app = if ($env:MR_ROOT) { Join-Path $env:MR_ROOT 'app' } else { Join-Path $env:LOCALAPPDATA 'Programs\MrManager' }
+$mr = Join-Path $app 'federation\mr.mjs'
+if (-not (Test-Path -LiteralPath $mr)) { Write-Host 'STOPPED: no federation member is installed for this account.' -ForegroundColor Red; return }
 Write-Host 'This machine keeps its own limits:'
-node mr.mjs fed limits   # only shows them
+node $mr fed limits   # only shows them
 if ($LASTEXITCODE) { Write-Host 'STOPPED: this machine is not a federation member.' -ForegroundColor Red; return }
-node mr.mjs fed install   # not captured: the started member would keep the pipe open and this script would wait for ever
-if ($LASTEXITCODE) { Write-Host 'STOPPED: not updated, or the member did not start (see above).' -ForegroundColor Red; return }
-$run = node mr.mjs fed status | Out-String | ConvertFrom-Json   # the answer of the running member itself
-if (-not $want -or $run.commit -ne $want -or $run.dirty -ne $false) {
-  $is = if (-not $run.commit) { 'an unknown commit' } elseif ($run.dirty -eq $false) { $run.commit } else { "$($run.commit), not confirmed to be without local changes" }
-  Write-Host "NOT CONFIRMED: commit $want was downloaded, but the running member reports $is. See: mr fed status" -ForegroundColor Red; return
+$run = $null; try { $run = node $mr fed status | Out-String | ConvertFrom-Json } catch {}
+if (-not $run.commit) { Write-Host 'STOPPED: the member does not run, or does not say which commit it runs. See: mr fed status' -ForegroundColor Red; return }
+# The newest code of the branch is not checked yet, so none of it may run here. The download is put at the commit this machine already runs, and that code checks the release.
+git clone -q --no-checkout -b $branch $repo $src
+if ($LASTEXITCODE) { Write-Host 'STOPPED: the download failed (see above).' -ForegroundColor Red; return }
+git -C $src checkout -q --detach $run.commit
+if ($LASTEXITCODE) { Write-Host "STOPPED: the commit this member runs ($($run.commit)) is not in the public branch." -ForegroundColor Red; return }
+Set-Location -LiteralPath $src
+$signers = $null; try { $signers = @((node mr.mjs fed signer list | Out-String | ConvertFrom-Json -ErrorAction Stop) | ForEach-Object { $_ }) } catch {}
+if ($null -eq $signers) { Write-Host 'STOPPED: the version on this machine cannot check signatures. Install the first one that can by hand: "The first signed release" in docs/HOURLY-RELEASES.md.' -ForegroundColor Red; return }
+if (-not $signers.Count) { Write-Host "STOPPED: this machine allows no release signer yet. Its owner runs: node `"$mr`" fed signer add <name> <public SSH key>" -ForegroundColor Red; return }
+node mr.mjs fed sync --apply   # not captured: the started member would keep the pipe open and this script would wait for ever
+if ($LASTEXITCODE) { Write-Host 'STOPPED: not updated (see above).' -ForegroundColor Red; return }
+$want = "$(git rev-parse HEAD)".Trim()   # sync moved the download to the release
+$run = $null; try { $run = node mr.mjs fed status | Out-String | ConvertFrom-Json } catch {}   # the answer of the running member itself
+if (-not $want -or $run.commit -ne $want -or $run.dirty -ne $false -or $run.scheduling -ne $true) {
+  $is = if (-not $run.commit) { 'an unknown commit' } elseif ($run.dirty -ne $false) { "$($run.commit), not confirmed to be without local changes" } elseif ($run.commit -eq $want) { 'that it has no scheduler' } else { $run.commit }
+  Write-Host "NOT CONFIRMED: release commit $want was installed, but the running member reports $is. See: mr fed status" -ForegroundColor Red; return
 }
 $me = (node mr.mjs fed key | Out-String | ConvertFrom-Json).id
 $task = $null
