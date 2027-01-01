@@ -1,9 +1,23 @@
 # AI_OPS.md — Operating doctrine for AI sessions in MrManager
 
-AGENTS.md is the binding directive; this file says how sessions carry out the standing corporation-wide doctrine
-issued by the owner on 2026-12-24. Procedures (build, test, release, fleet) are in DevOps.md. Where this file and
+AGENTS.md is the binding directive; this file says how sessions carry out the corporation-wide DevOps Doctrine,
+Version 3, effective 2026-12-30 (sanitized public edition: docs/DevOps-Doctrine-v3.md; it replaces the 2026-12-24 doctrine). Procedures (build, test, release, fleet) are in DevOps.md. Where this file and
 AGENTS.md differ, AGENTS.md wins. Existing security, privacy, financial, resource-protection and release-gate rules
 all remain in force; the doctrine authorizes feature expansion, not weaker gates.
+
+## Doctrine v3 operating rules
+
+- Precedence (doctrine section 4): law and licences, owner authority, security and classification, the doctrine,
+  ratified legislature decisions, MrManager directives, repository rules, agent discretion, tool defaults.
+- Version control: push at ten commits ahead; consolidate branches safely and never destroy unmerged work.
+- Release cadence for MrManager: every 6 hours if needed, otherwise daily, always behind the release gates. Every
+  deployment has a known rollback path recorded in the owner's report.
+- Destructive deletion: confirm necessity, report it, record it for the owner and get MrManager's explicit green light.
+- Resources: RAM 70% preferred, 90% hard ceiling. Offload mechanical work to machines, not tokens.
+- Overnight autonomous work runs only on owner-approved machines, quietly: no questions or attention-seeking
+  notifications during the owner's sleep hours. Automated testing ends two hours before the owner's bedtime.
+- Owner orders reach every relevant project with acknowledgement, tracking and a completion receipt.
+- Every component keeps a heartbeat: quiet when healthy, a ping to whoever is responsible when not.
 
 ## Hourly report
 
