@@ -59,8 +59,9 @@ gates in section 2 are met.
 - Runtime: Node 24 recommended (22.13 minimum). ESM modules (`.mjs`). Zero npm dependencies. Keep it that way.
 - Tests: `npm test`. It runs `test.mjs` and `tests/*.test.mjs`. Demo: `npm run demo`.
 - Install or update the local application with `node mr.mjs upgrade`. Check the installed state with `mr verify`.
-- Commit messages: a short imperative subject, then a body explaining why. End with the Co-Authored-By trailer
-  that the session's attribution instructions specify. Do not add other trailers.
+- Commit messages: a short imperative subject, then a body explaining why. Add no AI co-author trailer, no AI provider
+  branding and no session links, in commits or pull requests. Commit under the Git identity the repository owner configured.
+  Keep human contributor attribution and required third-party copyright and license notices. Do not add other trailers.
 - Before claiming done: run `npm test`, run `mr verify` after any install change, and report results exactly.
   If a test fails, say so with the output.
 - Documentation changes follow the same rules as code: describe only implemented and verified behavior.
