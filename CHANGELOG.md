@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- New: `mr commit-check` refuses commit messages with an AI co-author trailer, AI provider branding or an AI session link, and keeps human co-authors, license notices and `[skip ci]`. `--install [--repo DIR]` writes a self-contained POSIX sh `commit-msg` hook (no node needed; an existing hook that is not ours is left alone and reported), `--range A..B` audits history read-only, `--file MSG` checks one message. Tests in `tests/commitcheck.test.mjs`.
+
 ## 0.19.0 - 2026-12-29
 - Fix (federation, lost ledger): a follower whose log ends before what it had confirmed (a restored or deleted ledger) could be rejected forever, stopping scheduling with two of three machines up. The scheduler now counts only what it still has and sends it a snapshot, logs `follower_lost_entries` at error level and lists it under `alerts` in `mr fed status`; `mr fed board`, `mr fed doctor` and the hourly report there show it too. For an older follower, which does not report where its log ends, the end named in a rejection is used when it is more than one entry short of what was asked.
 - Fix (federation, stalled and slow links): one unanswered request no longer blocks the heartbeats and entries behind it, so the scheduler keeps its role through a lost or slow request; a failed election is retried in seconds. A follower on a link slower than the heartbeat now gets the snapshot it needs, and a snapshot is never sent where installing it would drop entries that follower has confirmed. Tests in `tests/fedraft.test.mjs` and `tests/fednode.test.mjs`.
