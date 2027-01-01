@@ -84,6 +84,11 @@ while this machine has no scheduler, or when no report of that member is known f
 itself, disk, memory, clock difference (right to about a second), unread and unanswered messages. Run it on each machine: it sees settings and startup only where it
 runs. Startup is checked on Windows only, and as far as the account may read it. Both commands only read. The doctor sends each trusted peer a signed ping, as members do anyway.
 
+**When an address changes (DHCP):** after two attempts that reach nobody, or another machine, the member looks on the private network that holds the known address (/24 or
+smaller, and only while this machine is on it) for the SSH host key that was verified for that member, at most every 5 minutes, and connects there. The address is never the identity: the host key
+must be the original one, and requests are still signed with the member key. If the search finds nothing, the configured address is tried again. The log says `peer_moved`, without the address. This needs a private IPv4 address
+as the ssh target. Firewall rules and `from=` limits that name single addresses must still allow the new one.
+
 **Updating a member:** `fed-update.ps1` downloads the branch into its own folder, reinstalls the member, shows the newest message that starts with
 `TASK` and opens Claude Code on it only if the owner answers `y`. The machine keeps its own limits; a job kind added by a new version runs there only after
 `mr fed limits --kinds ...` allows it. The script says `UPDATED` only when the running member itself reports the downloaded commit, without local changes.
